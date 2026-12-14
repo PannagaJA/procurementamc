@@ -3,12 +3,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { z } from "zod";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { BookOpen, ShieldCheck } from "lucide-react";
+import { FileText, PackageCheck, ShieldCheck } from "lucide-react";
 import { computePrimaryRole, getRoleDefaultPath, type RoleEntry } from "@/lib/auth";
 
 const authSchema = z.object({
@@ -261,121 +260,222 @@ const Auth = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="space-y-1">
-          <div className="flex items-center justify-center mb-4">
-            <img
-              src="/amc.jpeg"
-              alt="AMC Logo"
-              className="h-16 w-20 rounded-lg object-contain mr-3"
-            />
-            <div className="text-center">
-              <h1 className="text-2xl font-bold">AMC</h1>
-              <p className="text-sm text-muted-foreground">AMC Procurement Software</p>
-            </div>
-          </div>
-          <CardTitle className="text-2xl text-center">
-            {isLogin ? "Welcome Back" : "Create Account"}
-          </CardTitle>
-          <CardDescription className="text-center">
-            {isLogin
-              ? "Enter your credentials to access the AMC procurement software"
-              : "Enter your details to create a new account"}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleAuth} className="space-y-4">
-            {!isLogin && (
-              <div className="space-y-2">
-                <Label htmlFor="fullName">Full Name</Label>
-                <Input
-                  id="fullName"
-                  type="text"
-                  placeholder="John Doe"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  required={!isLogin}
+    <div
+      className="relative min-h-screen w-full flex items-center justify-center bg-cover bg-center bg-no-repeat p-4 sm:p-6 lg:p-8"
+      style={{ backgroundImage: "url('/amc-campus-bg.webp'), url('/amc-campus-bg.jpg')" }}
+    >
+      {/* Light, airy overlay so the campus background fits cleanly and stays bright */}
+      <div className="absolute inset-0 bg-gradient-to-br from-white/45 via-slate-50/35 to-indigo-50/45" />
+
+      <div className="relative z-10 w-full max-w-5xl mx-auto rounded-3xl overflow-hidden shadow-[0_24px_60px_-15px_rgba(15,23,42,0.2)] border border-white/80 backdrop-blur-xl grid grid-cols-1 lg:grid-cols-12">
+        {/* Left Panel: Light Frosted Glass Brand & Software Info (hidden on mobile) */}
+        <div className="hidden lg:flex lg:col-span-6 flex-col justify-between bg-white/65 backdrop-blur-xl text-slate-900 p-10 border-r border-white/70">
+          <div className="space-y-8">
+            <div className="flex items-center gap-4">
+              <div className="bg-white rounded-xl p-2 shadow-sm border border-slate-200/70 shrink-0">
+                <img
+                  src="/amc.jpeg"
+                  alt="AMC Institutions Logo"
+                  className="h-20 w-24 object-contain"
                 />
               </div>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="name@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center px-3 py-0.5 rounded-full text-[11px] font-semibold tracking-wider uppercase bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+                  AMC Institutions
+                </span>
+                <p className="text-xs text-slate-600 font-medium">
+                  NAAC A+ &amp; NBA Accredited
+                </p>
+              </div>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
+
+            <div className="space-y-3">
+              <h1 className="text-3xl xl:text-4xl font-extrabold tracking-tight text-slate-900 leading-tight">
+                AMC Procurement <span className="text-indigo-700">Portal</span>
+              </h1>
+              <p className="text-sm text-slate-700 leading-relaxed">
+                Centralized institutional procurement software for managing requisitions,
+                vendor quotations, comparative statements, purchase orders, and inventory.
+              </p>
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Please wait..." : isLogin ? "Sign In" : "Sign Up"}
-            </Button>
-          </form>
-          <div className="mt-4 text-center">
-            {isLogin && (
+
+            <div className="space-y-4 pt-2">
+              <div className="flex items-start gap-3.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 border border-indigo-200/70 text-indigo-700">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Requisitions &amp; RFQs</p>
+                  <p className="text-xs text-slate-600">
+                    Raise department requests, collect vendor quotes &amp; build comparative statements
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 border border-indigo-200/70 text-indigo-700">
+                  <ShieldCheck className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Multi-Level Approvals</p>
+                  <p className="text-xs text-slate-600">
+                    Role-based sign-off workflows for HOD, Principal &amp; Finance teams
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 border border-indigo-200/70 text-indigo-700">
+                  <PackageCheck className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Purchase Orders &amp; Inventory</p>
+                  <p className="text-xs text-slate-600">
+                    Track POs, goods receipt notes, invoices &amp; department stock in real time
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-8 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Enterprise Procurement Suite</span>
+            <span>AMC Campus</span>
+          </div>
+        </div>
+
+        {/* Right Panel: Light Frosted Glass Login Form */}
+        <div className="lg:col-span-6 bg-white/90 backdrop-blur-xl p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
+          <div className="w-full max-w-sm mx-auto space-y-6">
+            <div className="space-y-1.5">
+              <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+                {isLogin ? "Welcome back" : "Create an account"}
+              </h2>
+              <p className="text-sm text-slate-500">
+                {isLogin
+                  ? "Sign in with your institutional credentials to continue"
+                  : "Enter your details to register for the procurement portal"}
+              </p>
+            </div>
+
+            <form onSubmit={handleAuth} className="space-y-4">
+              {!isLogin && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="fullName" className="text-sm font-medium text-slate-700">
+                    Full Name
+                  </Label>
+                  <Input
+                    id="fullName"
+                    type="text"
+                    placeholder="John Doe"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    required={!isLogin}
+                    className="h-11 border-slate-200 bg-slate-50/50 focus-visible:bg-white focus-visible:ring-indigo-600"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="email" className="text-sm font-medium text-slate-700">
+                  Email address
+                </Label>
+                <Input
+                  id="email"
+                  type="email"
+                  placeholder="name@amceducation.in"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="h-11 border-slate-200 bg-slate-50/50 focus-visible:bg-white focus-visible:ring-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="password" className="text-sm font-medium text-slate-700">
+                    Password
+                  </Label>
+                  {isLogin && (
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+                      onClick={() => {
+                        setForgotOpen(true);
+                        setForgotStep("enterEmail");
+                        setForgotEmail(email);
+                      }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <Input
+                  id="password"
+                  type="password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  className="h-11 border-slate-200 bg-slate-50/50 focus-visible:bg-white focus-visible:ring-indigo-600"
+                />
+              </div>
+
               <Button
-                variant="link"
-                className="p-0"
-                onClick={() => {
-                  setForgotOpen(true);
-                  setForgotStep("enterEmail");
-                  setForgotEmail(email);
-                }}
+                type="submit"
+                className="w-full h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-sm transition-colors mt-2"
+                disabled={loading}
               >
-                Forgot password?
+                {loading ? "Signing in..." : isLogin ? "Sign In" : "Create Account"}
               </Button>
-            )}
+            </form>
+
+            <div className="pt-4 border-t border-slate-100 text-center text-sm text-slate-600">
+              {isLogin ? (
+                <>
+                  Don&apos;t have an account?{" "}
+                  <button
+                    type="button"
+                    className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+                    onClick={() => setIsLogin(false)}
+                  >
+                    Sign up
+                  </button>
+                </>
+              ) : (
+                <>
+                  Already have an account?{" "}
+                  <button
+                    type="button"
+                    className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+                    onClick={() => setIsLogin(true)}
+                  >
+                    Sign in
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div
+              className="text-center text-xs text-muted-foreground"
+              style={{ opacity: 0.01, userSelect: "text" }}
+            >
+              <p>
+                Developed by{" "}
+                <a
+                  href="https://riteshn.me"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary hover:underline"
+                  style={{ opacity: 1 }}
+                >
+                  Ritesh N.
+                </a>
+              </p>
+              <p>USN: 1AM22CI079</p>
+            </div>
           </div>
-          <div className="mt-4 text-center text-sm">
-            {isLogin ? (
-              <>
-                Don't have an account?{" "}
-                <Button variant="link" className="p-0" onClick={() => setIsLogin(false)}>
-                  Sign up
-                </Button>
-              </>
-            ) : (
-              <>
-                Already have an account?{" "}
-                <Button variant="link" className="p-0" onClick={() => setIsLogin(true)}>
-                  Sign in
-                </Button>
-              </>
-            )}
-          </div>
-          <div
-            className="mt-6 text-center text-xs text-muted-foreground"
-            style={{ opacity: 0.01, userSelect: "text" }}
-          >
-            <p>
-              Developed by{" "}
-              <a
-                href="https://riteshn.me"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-primary hover:underline"
-                style={{ opacity: 1 }}
-              >
-                Ritesh N.
-              </a>
-            </p>
-            <p>USN: 1AM22CI079</p>
-          </div>
-        </CardContent>
+        </div>
 
         <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
           <DialogContent>
@@ -555,7 +655,7 @@ const Auth = () => {
             </div>
           </DialogContent>
         </Dialog>
-      </Card>
+      </div>
     </div>
   );
 };
