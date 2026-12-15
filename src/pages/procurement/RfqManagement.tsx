@@ -175,6 +175,8 @@ export default function RfqManagement() {
       if (res?.ok) {
         setRfqs(list);
         setTotal(list.length);
+      } else if (res?.error) {
+        toast({ title: "Failed to load RFQs", description: res.error, variant: "destructive" });
       }
 
       const takenPrIds = new Set<string>();

@@ -314,9 +314,17 @@ export const sendRfq = createServerFn({ method: "POST" })
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { error: insErr } = await supabaseAdmin
+    let { error: insErr } = await supabaseAdmin
       .from("rfq_vendors")
       .upsert(vendorRows, { onConflict: "rfq_id,vendor_id" });
+
+    if (insErr && (insErr.code === "42703" || insErr.message?.includes("invite_channel"))) {
+      const fallbackRows = vendorRows.map(({ invite_channel: _ic, ...rest }) => rest);
+      const retry = await supabaseAdmin
+        .from("rfq_vendors")
+        .upsert(fallbackRows, { onConflict: "rfq_id,vendor_id" });
+      insErr = retry.error;
+    }
 
     if (insErr) return { ok: false as const, error: insErr.message, code: "insert_vendors_failed" };
 
@@ -391,10 +399,14 @@ export const listRfqs = createServerFn({ method: "GET" })
   .validator((input?: { pr_id?: string }) => input)
   .handler(async ({ data, context }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    let query = supabaseAdmin
-      .from("rfqs")
-      .select(
-        `
+    const buildQuery = (withInviteChannel: boolean) => {
+      const rvCols = withInviteChannel
+        ? "id, vendor_id, sent_at, response_received_at, invite_channel,"
+        : "id, vendor_id, sent_at, response_received_at,";
+      let q = supabaseAdmin
+        .from("rfqs")
+        .select(
+          `
         *,
         purchase_requisitions (
           id, pr_number, category, scope, estimated_value, status, justification, requested_by, market_survey_notes, routing_reason,
@@ -402,7 +414,7 @@ export const listRfqs = createServerFn({ method: "GET" })
           pr_line_items (id, description, unit, qty_required, net_qty_to_procure, est_unit_price)
         ),
         rfq_vendors (
-          id, vendor_id, sent_at, response_received_at, invite_channel,
+          ${rvCols}
           vendors (id, name, gst_number, status, phone:bank_details_json->>phone, email:bank_details_json->>email)
         ),
         quotation_lines (
@@ -412,14 +424,20 @@ export const listRfqs = createServerFn({ method: "GET" })
         ),
         comparative_statements (id, cs_number, status)
       `,
-      )
-      .order("created_at", { ascending: false });
+        )
+        .order("created_at", { ascending: false });
+      if (data?.pr_id) {
+        q = q.eq("pr_id", data.pr_id);
+      }
+      return q;
+    };
 
-    if (data?.pr_id) {
-      query = query.eq("pr_id", data.pr_id);
+    let { data: rfqs, error } = await buildQuery(true);
+    if (error && (error.code === "42703" || error.message?.includes("invite_channel"))) {
+      const retry = await buildQuery(false);
+      rfqs = retry.data;
+      error = retry.error;
     }
-
-    const { data: rfqs, error } = await query;
     if (error) return { ok: false as const, error: error.message };
 
     const { resolveApprover, isDirectPurchase } = await import("@/lib/procurement/authorityMatrix");
