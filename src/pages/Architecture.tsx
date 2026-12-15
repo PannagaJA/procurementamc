@@ -32,7 +32,9 @@ import { ShieldAlert, ShieldCheck,
   Sparkles,
   ExternalLink,
   Home,
-  AlertOctagon, } from "lucide-react";
+  AlertOctagon,
+  Download,
+} from "lucide-react";
 
 const DIAGRAM_1_P2P = `flowchart TD
     subgraph Sourcing ["1. Requisition & Sourcing"]
@@ -177,9 +179,19 @@ export default function Architecture() {
       <main className="flex-1 max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6 sm:space-y-8">
         {/* Hero Header */}
         <div className="rounded-2xl bg-gradient-to-br from-indigo-900 via-slate-900 to-blue-950 text-white p-4 sm:p-8 shadow-xl border border-indigo-900/50 space-y-3 sm:space-y-4">
-          <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/30 max-w-full">
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Procurement Rules Engine & System Blueprint</span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/30 max-w-full">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Procurement Rules Engine &amp; System Blueprint</span>
+            </div>
+            <a
+              href="/draft-p2p-sop-v2.pdf"
+              download="Draft P2P SOP-V2.pdf"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-white text-slate-900 hover:bg-slate-100 shadow-sm transition-colors"
+            >
+              <Download className="w-4 h-4 text-indigo-700 shrink-0" />
+              <span>Download P2P SOP (PDF)</span>
+            </a>
           </div>
           <h2 className="text-lg sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-snug">
             Institutional Procurement Architecture
