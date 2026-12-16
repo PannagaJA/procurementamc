@@ -53,11 +53,6 @@ export function ApprovalNotificationBell() {
     });
   }, [items, isFetching, data, toast]);
 
-  // If role does not have approval access, do not render the bell icon
-  if (!hasApprovalAccess) {
-    return null;
-  }
-
   const filteredItems =
     filterType === "all" ? items : items.filter((item) => item.type === filterType);
 
@@ -66,6 +61,11 @@ export function ApprovalNotificationBell() {
       setFilterType("all");
     }
   }, [filterType, items.length, filteredItems.length]);
+
+  // If role does not have approval access, do not render the bell icon
+  if (!hasApprovalAccess) {
+    return null;
+  }
 
   const handleItemClick = (item: PendingApprovalNotification) => {
     setOpen(false);

@@ -154,11 +154,11 @@ export function PoPrintPreviewModal({ open, onOpenChange, po }: PoPrintPreviewMo
             >
               {/* Formal Institutional Header */}
               <div className="pb-2">
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-5">
                   <img
                     src="/pologo.png"
                     alt="Paramahamsa Foundation Trust (Regd.) Logo"
-                    className="w-24 h-20 object-contain shrink-0"
+                    className="w-32 h-24 sm:w-36 sm:h-28 object-contain shrink-0"
                   />
                   <div className="flex-1 space-y-0.5 text-center sm:text-left">
                     <h1

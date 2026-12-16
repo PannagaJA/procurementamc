@@ -153,9 +153,13 @@ export const getSystemAuditLogs = createServerFn({ method: "POST" })
             ? "Approved"
             : pa.decision === "rejected"
               ? "Rejected"
-              : pa.decision === "routed"
-                ? "Routed"
-                : pa.decision || "Updated",
+              : pa.decision === "returned"
+                ? "Sent Back"
+                : pa.decision === "resubmitted"
+                  ? "Resubmitted"
+                  : pa.decision === "routed"
+                    ? "Routed"
+                    : pa.decision || "Updated",
         documentNumber: prNumberMap.get(pa.pr_id) || pa.pr_id,
         actorName: a.name,
         actorEmail: a.email,

@@ -109,31 +109,31 @@ export async function buildPoPdf(po: any): Promise<jsPDF> {
     console.warn("Could not load /pologo.png logo into PDF canvas:", e);
   }
 
-  // Add logo if available
+  // Add logo if available (preserving aspect ratio, prominent size)
   if (logoData) {
-    doc.addImage(logoData, "PNG", 14, 10, 26, 21);
+    doc.addImage(logoData, "PNG", 14, 8, 34, 28);
   }
 
   // Institutional Header
   doc.setFont("times", "bolditalic");
-  doc.setFontSize(16);
+  doc.setFontSize(16.5);
   doc.setTextColor(15, 23, 42); // slate-900
-  doc.text("Paramahamsa Foundation Trust (Regd.)", 44, 18);
+  doc.text("Paramahamsa Foundation Trust (Regd.)", 52, 20);
 
   doc.setFont("times", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85); // slate-700
   doc.text(
     "No. 157, AMC Building, 30th Cross, 6th Main, 4th Block, Jayanagar, Bengaluru - 560011",
-    44,
-    24,
+    52,
+    26,
   );
 
   // Centered PURCHASE ORDER title
   doc.setFont("times", "bold");
   doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
-  doc.text("PURCHASE ORDER", 105, 39, { align: "center" });
+  doc.text("PURCHASE ORDER", 105, 41, { align: "center" });
 
   // PO No & Date Row
   doc.setFont("times", "bold");

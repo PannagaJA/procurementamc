@@ -23,7 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { getMyPendingApprovals, getMyApprovalHistory } from "@/lib/procurement/approvals.functions";
-import { approvePr, rejectPr, escalateToEvp } from "@/lib/procurement/pr.functions";
+import { approvePr, rejectPr, escalateToEvp, sendBackPr } from "@/lib/procurement/pr.functions";
 import { approveCs, rejectCs } from "@/lib/procurement/cs.functions";
 import { approvePo, rejectPo } from "@/lib/procurement/po.functions";
 import { approveInvoice, decideDeviation } from "@/lib/procurement/invoice.functions";
@@ -58,6 +58,7 @@ import {
   Calendar,
   Filter,
   ChevronDown,
+  RotateCcw,
 } from "lucide-react";
 import { TurnaroundWidget } from "@/components/procurement/TurnaroundWidget";
 import { useQuery } from "@tanstack/react-query";
@@ -106,6 +107,7 @@ export default function MyApprovals() {
   const [dialogType, setDialogType] = useState<
     | "pr_approve"
     | "pr_reject"
+    | "pr_send_back"
     | "pr_escalate"
     | "cs_approve"
     | "cs_reject"
@@ -184,10 +186,13 @@ export default function MyApprovals() {
   const handleExecuteAction = async () => {
     if (!activeItem) return;
 
-    if (dialogType.includes("reject") && !remarks.trim()) {
+    if ((dialogType.includes("reject") || dialogType === "pr_send_back") && !remarks.trim()) {
       toast({
-        title: "Rejection Reason Required",
-        description: "Enter a reason for rejecting this request.",
+        title: dialogType === "pr_send_back" ? "Revision Notes Required" : "Rejection Reason Required",
+        description:
+          dialogType === "pr_send_back"
+            ? "Enter notes explaining what needs to be revised."
+            : "Enter a reason for rejecting this request.",
         variant: "destructive",
       });
       return;
@@ -213,6 +218,13 @@ export default function MyApprovals() {
         toast({
           title: "Requisition Rejected",
           description: `PR ${activeItem.pr_number} rejected.`,
+        });
+      } else if (dialogType === "pr_send_back") {
+        const res = await (sendBackPr as any)({ data: { pr_id: activeItem.id, remarks } });
+        if (!res.ok) throw new Error(res.error);
+        toast({
+          title: "Requisition Sent Back",
+          description: `PR ${activeItem.pr_number} returned to requester for revision.`,
         });
       } else if (dialogType === "pr_escalate") {
         const res = await (escalateToEvp as any)({ data: { pr_id: activeItem.id, remarks } });
@@ -580,6 +592,14 @@ export default function MyApprovals() {
                           className="gap-1"
                         >
                           <XCircle className="w-3.5 h-3.5" /> Reject
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenAction(pr, "pr_send_back")}
+                          className="gap-1 border-amber-500/70 text-amber-800 hover:bg-amber-50 hover:text-amber-950 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Send Back
                         </Button>
                         <Button
                           size="sm"
@@ -1656,9 +1676,11 @@ export default function MyApprovals() {
               <DialogTitle>
                 {dialogType.includes("approve")
                   ? "Approve Item"
-                  : dialogType.includes("reject")
-                    ? "Reject Item"
-                    : "Escalate Item"}
+                  : dialogType === "pr_send_back"
+                    ? "Send PR Back for Revision"
+                    : dialogType.includes("reject")
+                      ? "Reject Item"
+                      : "Escalate Item"}
               </DialogTitle>
               <DialogDescription>
                 Record your authorization decision and remarks in the audit trail.
@@ -1668,30 +1690,36 @@ export default function MyApprovals() {
             <div className="space-y-3 py-2">
               <Label className="flex items-center justify-between">
                 <span>Remarks / Observations</span>
-                {dialogType.includes("reject") && (
+                {(dialogType.includes("reject") || dialogType === "pr_send_back") && (
                   <span className="text-xs text-red-500 font-semibold">
-                    (Mandatory for Rejection)
+                    {dialogType === "pr_send_back"
+                      ? "(Mandatory for Send Back)"
+                      : "(Mandatory for Rejection)"}
                   </span>
                 )}
               </Label>
               <Textarea
                 placeholder={
-                  dialogType.includes("reject")
-                    ? "Enter required reason for rejection..."
-                    : "Enter audit remarks (optional)..."
+                  dialogType === "pr_send_back"
+                    ? "Explain what needs to be changed or corrected..."
+                    : dialogType.includes("reject")
+                      ? "Enter required reason for rejection..."
+                      : "Enter audit remarks (optional)..."
                 }
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 rows={3}
                 className={
-                  dialogType.includes("reject") && !remarks.trim()
+                  (dialogType.includes("reject") || dialogType === "pr_send_back") && !remarks.trim()
                     ? "border-red-300 focus-visible:ring-red-400"
                     : ""
                 }
               />
-              {dialogType.includes("reject") && !remarks.trim() && (
+              {(dialogType.includes("reject") || dialogType === "pr_send_back") && !remarks.trim() && (
                 <p className="text-xs text-red-500">
-                  A written reason is required before confirming rejection.
+                  {dialogType === "pr_send_back"
+                    ? "Revision notes are required before sending the PR back."
+                    : "A written reason is required before confirming rejection."}
                 </p>
               )}
             </div>
@@ -1702,7 +1730,11 @@ export default function MyApprovals() {
               </Button>
               <Button
                 onClick={handleExecuteAction}
-                disabled={acting || (dialogType.includes("reject") && !remarks.trim())}
+                disabled={
+                  acting ||
+                  ((dialogType.includes("reject") || dialogType === "pr_send_back") &&
+                    !remarks.trim())
+                }
                 className={
                   dialogType.includes("reject")
                     ? "border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 hover:text-rose-900 hover:border-rose-300 rounded-full font-semibold"
