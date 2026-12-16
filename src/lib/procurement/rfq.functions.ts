@@ -24,6 +24,8 @@ export type SendRfqInput = {
   vendor_ids: string[];
   /** How each vendor is invited; missing vendors default to email. */
   channels?: Record<string, InviteChannel>;
+  special_case?: boolean;
+  special_case_justification?: string | null;
 };
 
 export type QuotationLineInput = {
@@ -272,21 +274,32 @@ export const sendRfq = createServerFn({ method: "POST" })
 
     const { data: rfq, error: rfqErr } = await db
       .from("rfqs")
-      .select("id, rfq_number, required_min_quotations, status")
+      .select("id, rfq_number, required_min_quotations, status, notes")
       .eq("id", data.rfq_id)
       .maybeSingle();
 
     if (rfqErr || !rfq)
       return { ok: false as const, error: "RFQ not found", code: "rfq_not_found" };
 
-    const minRequired = Math.max(2, Number(rfq.required_min_quotations || 2));
+    const isSpecialCase = Boolean(data.special_case);
+    const specialJustification = (data.special_case_justification || "").trim();
+    if (isSpecialCase && !specialJustification) {
+      return {
+        ok: false as const,
+        error: "Please provide a justification for sending this Special Case (< 3 quotations) RFQ.",
+        code: "special_case_justification_required",
+      };
+    }
+
+    const minRequired = isSpecialCase ? 1 : Math.max(2, Number(rfq.required_min_quotations || 2));
     const selectedCount = (data.vendor_ids ?? []).length;
 
     if (selectedCount < minRequired) {
       return {
         ok: false as const,
-        error:
-          minRequired === 2
+        error: isSpecialCase
+          ? "Select at least 1 empanelled vendor for a Special Case RFQ."
+          : minRequired === 2
             ? "Choose the requisition and at least 2 vendors to compare quotes."
             : `Select at least ${minRequired} empanelled vendors to send this RFQ (you selected ${selectedCount}).`,
         code: "min_vendors_not_met",
@@ -328,10 +341,25 @@ export const sendRfq = createServerFn({ method: "POST" })
 
     if (insErr) return { ok: false as const, error: insErr.message, code: "insert_vendors_failed" };
 
-    // Update RFQ status
+    // Update RFQ status (and Special Case min quotations + justification if applicable)
+    const rfqPatch: {
+      status: string;
+      updated_at: string;
+      required_min_quotations?: number;
+      notes?: string;
+    } = {
+      status: "sent",
+      updated_at: new Date().toISOString(),
+    };
+    if (isSpecialCase) {
+      const { formatSpecialCaseNotes } = await import("@/lib/procurement/specialCase");
+      rfqPatch.required_min_quotations = Math.min(2, Math.max(1, selectedCount));
+      rfqPatch.notes = formatSpecialCaseNotes(specialJustification, rfq.notes);
+    }
+
     const { error: upErr } = await supabaseAdmin
       .from("rfqs")
-      .update({ status: "sent", updated_at: new Date().toISOString() })
+      .update(rfqPatch)
       .eq("id", data.rfq_id);
 
     if (upErr) return { ok: false as const, error: upErr.message, code: "update_rfq_failed" };

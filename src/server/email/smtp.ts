@@ -93,6 +93,34 @@ function wrapTemplate(title: string, bodyContent: string, footerNote?: string): 
   `;
 }
 
+function vendorTermsFooter() {
+  const base = (process.env.VITE_PUBLIC_APP_URL || "https://procurementamc.vercel.app").replace(
+    /\/$/,
+    "",
+  );
+  const termsUrl = `${base}/vendor-terms`;
+  const sopUrl = `${base}/draft-p2p-sop-v2.pdf`;
+  return `
+    <div style="margin-top: 24px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; color: #475569;">
+      <p style="margin: 0 0 6px; font-weight: 600; color: #0f172a;">
+        Terms, Conditions &amp; Mandatory Vendor Documents
+      </p>
+      <p style="margin: 0 0 8px;">
+        By participating in empanelment or RFQ bidding, you agree to AMC Institutions' P2P SOP terms and mandatory documentation requirements (GST, PAN, Bank/Cancelled Cheque, Delivery &amp; 3-Way Match).
+      </p>
+      <p style="margin: 0;">
+        <a href="${termsUrl}" target="_blank" style="color: #2563eb; font-weight: 600; text-decoration: underline;">
+          View Vendor Terms &amp; Required Documents
+        </a>
+        &nbsp;|&nbsp;
+        <a href="${sopUrl}" target="_blank" style="color: #2563eb; text-decoration: underline;">
+          Download P2P SOP (PDF)
+        </a>
+      </p>
+    </div>
+  `;
+}
+
 // -----------------------------------------------------------------------------
 // 1. RFQ INVITATION WITH SECURE PORTAL LINK
 // -----------------------------------------------------------------------------
@@ -126,6 +154,7 @@ export async function sendRfqInvitationEmail(params: {
     <p style="font-size: 12px; color: #ef4444; margin-top: 20px;">
       * Security Notice: This link contains your secure, vendor-isolated verification token. Do not forward or share this link.
     </p>
+    ${vendorTermsFooter()}
   `;
 
   return sendMail({
@@ -309,6 +338,8 @@ export async function sendVendorEmpanelmentEmail(params: {
       <p>Pursuant to institutional rules, your firm is barred from participating in upcoming RFQs or receiving fresh Purchase Orders.</p>
     `;
 
+  const htmlContent = `${content}${vendorTermsFooter()}`;
+
   return sendMail({
     to: params.vendorEmail,
     subject: isEmpanelled
@@ -316,7 +347,7 @@ export async function sendVendorEmpanelmentEmail(params: {
       : `[Debarment Notice] Performance Review Determination — AMC Engineering College`,
     html: wrapTemplate(
       isEmpanelled ? "Vendor Empanelment Confirmation" : "Vendor Debarment Notification",
-      content,
+      htmlContent,
     ),
   });
 }

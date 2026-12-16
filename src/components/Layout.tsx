@@ -342,6 +342,27 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
         icon: Users,
       },
     ]),
+    ...show(proc.userPerformance, [
+      {
+        label: "User Performance",
+        path: "/procurement/performance",
+        icon: Award,
+      },
+    ]),
+    ...show(proc.reports, [
+      {
+        label: "Reports & Export",
+        path: "/procurement/reports",
+        icon: FileText,
+      },
+    ]),
+    ...show(proc.auditLogs, [
+      {
+        label: "System Audit Logs",
+        path: "/procurement/audit-logs",
+        icon: FileText,
+      },
+    ]),
     // Never two buttons for one page: the Dashboard already covers its own target.
   ].filter((item) => item.path !== dashboardPath);
 

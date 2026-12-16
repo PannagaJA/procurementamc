@@ -73,7 +73,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
         `
         *,
         rfqs (
-          id, rfq_number, required_min_quotations,
+          id, rfq_number, required_min_quotations, notes,
           purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name))
         ),
         vendors (id, name, gst_number),
@@ -96,7 +96,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
         `
         *,
         purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name)),
-        comparative_statements (id, cs_number, status),
+        comparative_statements (id, cs_number, status, rfqs(id, rfq_number, required_min_quotations, notes)),
         vendors (id, name, gst_number)
       `,
       )
@@ -227,6 +227,16 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       };
     });
 
+    let reviewVendors: any[] = [];
+    if (isAdmin || held.includes("evp")) {
+      const { data: vData } = await queryDb
+        .from("vendors")
+        .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
+        .eq("status", "under_review")
+        .order("created_at", { ascending: false });
+      reviewVendors = vData ?? [];
+    }
+
     const prCount = (prs ?? []).length;
     const csCount = (css ?? []).length;
     const poCount = (pos ?? []).length;
@@ -234,6 +244,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     const invCount = (invoices ?? []).length;
     const epCount = (emergencyProcurements ?? []).length;
     const rcCount = rateContracts.length;
+    const vendorCount = reviewVendors.length;
 
     return {
       ok: true as const,
@@ -246,7 +257,8 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
         invoices: invCount,
         emergency: epCount,
         rateContracts: rcCount,
-        total: prCount + csCount + poCount + amCount + invCount + epCount + rcCount,
+        vendors: vendorCount,
+        total: prCount + csCount + poCount + amCount + invCount + epCount + rcCount + vendorCount,
       },
       prs: prs ?? [],
       comparativeStatements: css ?? [],
@@ -255,6 +267,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       invoices: invoices ?? [],
       emergencyProcurements: emergencyProcurements ?? [],
       rateContracts,
+      vendors: reviewVendors,
     };
   });
 

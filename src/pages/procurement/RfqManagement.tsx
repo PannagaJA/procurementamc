@@ -60,6 +60,10 @@ import {
 } from "@/lib/procurement/rfq.functions";
 import { workingDaysSince } from "@/lib/procurement/turnaround";
 import { emailQuoteInvites } from "@/lib/procurement/quoteInvites";
+import {
+  extractSpecialCaseJustification,
+  isSpecialCaseRfq,
+} from "@/lib/procurement/specialCase";
 import { NewRateRfqDialog, RateQuotesDialog } from "@/components/procurement/RateContractRfq";
 import { rateCategoryLabel } from "@/lib/procurement/rateContracts";
 import {
@@ -110,6 +114,8 @@ export default function RfqManagement() {
   const [sendOpen, setSendOpen] = useState(false);
   const [activeRfq, setActiveRfq] = useState<any>(null);
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
+  const [specialCase, setSpecialCase] = useState(false);
+  const [specialCaseJustification, setSpecialCaseJustification] = useState("");
   const [sending, setSending] = useState(false);
   /** Email or WhatsApp per vendor in the invite dialog. */
   const [channels, setChannels] = useState<Record<string, InviteChannel>>({});
@@ -308,6 +314,8 @@ export default function RfqManagement() {
     const saved: Record<string, InviteChannel> = {};
     for (const rv of rfq.rfq_vendors ?? []) saved[rv.vendor_id] = rv.invite_channel || "email";
     setChannels(saved);
+    setSpecialCase(false);
+    setSpecialCaseJustification("");
     setSendOpen(true);
   };
 
@@ -429,11 +437,21 @@ export default function RfqManagement() {
 
   const handleSendRfq = async () => {
     if (!activeRfq) return;
-    const minReq = activeRfq.required_min_quotations || 3;
+    const minReq = specialCase ? 1 : activeRfq.required_min_quotations || 3;
     if (selectedVendorIds.length < minReq) {
       toast({
         title: "Insufficient Vendors",
-        description: `Institutional Procurement Rules require at least ${minReq} empanelled vendors (currently selected ${selectedVendorIds.length}).`,
+        description: specialCase
+          ? "Select at least 1 empanelled vendor for a Special Case RFQ."
+          : `Institutional Procurement Rules require at least ${minReq} empanelled vendors (currently selected ${selectedVendorIds.length}).`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (specialCase && !specialCaseJustification.trim()) {
+      toast({
+        title: "Justification Required",
+        description: "Please enter a justification for sending fewer than 3 quotations.",
         variant: "destructive",
       });
       return;
@@ -449,6 +467,8 @@ export default function RfqManagement() {
           rfq_id: activeRfq.id,
           vendor_ids: selectedVendorIds,
           channels: picked,
+          special_case: specialCase,
+          special_case_justification: specialCase ? specialCaseJustification.trim() : null,
         },
       });
 
@@ -648,6 +668,11 @@ export default function RfqManagement() {
                                 <Badge variant="outline" className="text-xs">
                                   Min {minReq} Quotes Required
                                 </Badge>
+                                {isSpecialCaseRfq(rfq) && (
+                                  <Badge className="text-xs bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300">
+                                    Special Case (&lt;3 Quotes)
+                                  </Badge>
+                                )}
                                 {rfq.has_cs && (
                                   <Badge className="text-xs bg-indigo-100 text-indigo-800 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300">
                                     CS Prepared ({rfq.cs?.cs_number || "CS"})
@@ -755,6 +780,12 @@ export default function RfqManagement() {
                               ? `${rfq.title}: ${(rfq.rate_items_json ?? []).map((it: any) => it.description).join(", ")}`
                               : pr?.scope || "Requisitioned goods/services."}
                           </div>
+                          {extractSpecialCaseJustification(rfq.notes) && (
+                            <div className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-2.5 rounded">
+                              <span className="font-semibold">Special Case Justification: </span>
+                              {extractSpecialCaseJustification(rfq.notes)}
+                            </div>
+                          )}
 
                           {/* Stats */}
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -1040,14 +1071,18 @@ export default function RfqManagement() {
             <div className="space-y-4 py-2">
               <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg text-xs space-y-1">
                 <div className="flex items-center justify-between font-semibold text-blue-900 dark:text-blue-200">
-                  <span>Required Vendors: ≥ {activeRfq?.required_min_quotations || 3}</span>
+                  <span>
+                    Required Vendors: ≥ {specialCase ? 1 : activeRfq?.required_min_quotations || 3}
+                  </span>
                   <span>Selected: {selectedVendorIds.length}</span>
                 </div>
-                {selectedVendorIds.length < (activeRfq?.required_min_quotations || 3) && (
+                {selectedVendorIds.length <
+                  (specialCase ? 1 : activeRfq?.required_min_quotations || 3) && (
                   <p className="text-amber-700 dark:text-amber-400">
                     ⚠️ You must select{" "}
-                    {(activeRfq?.required_min_quotations || 3) - selectedVendorIds.length} more
-                    vendor(s) to meet the minimum quotation rule.
+                    {(specialCase ? 1 : activeRfq?.required_min_quotations || 3) -
+                      selectedVendorIds.length}{" "}
+                    more vendor(s) to meet the minimum quotation rule.
                   </p>
                 )}
                 {selectedVendorIds.length > 0 &&
@@ -1062,6 +1097,33 @@ export default function RfqManagement() {
                       </p>
                     );
                   })()}
+              </div>
+
+              {/* Special Case Toggle (1 or 2 quotations) */}
+              <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 space-y-2.5">
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={specialCase}
+                    onChange={(e) => setSpecialCase(e.target.checked)}
+                    className="rounded border-amber-400"
+                  />
+                  <span>Special Case: Allow fewer than 3 quotations (1 or 2 vendors only)</span>
+                </label>
+                {specialCase && (
+                  <div className="space-y-1">
+                    <Label className="text-xs text-amber-900 dark:text-amber-200">
+                      Special Case Justification *
+                    </Label>
+                    <Textarea
+                      rows={2}
+                      value={specialCaseJustification}
+                      onChange={(e) => setSpecialCaseJustification(e.target.value)}
+                      placeholder="e.g., Proprietary OEM item; only 1 or 2 authorized suppliers available..."
+                      className="text-xs bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="max-h-60 overflow-y-auto space-y-2 border p-3 rounded-md">

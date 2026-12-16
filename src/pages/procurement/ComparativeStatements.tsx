@@ -8,6 +8,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
+  extractSpecialCaseJustification,
+  isSpecialCaseRfq,
+} from "@/lib/procurement/specialCase";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -80,6 +84,8 @@ export default function ComparativeStatements() {
   const [nonLowestRationale, setNonLowestRationale] = useState("");
   const [negotiationNotes, setNegotiationNotes] = useState("");
   const [priceReasonableness, setPriceReasonableness] = useState("");
+  const [specialCase, setSpecialCase] = useState(false);
+  const [specialCaseJustification, setSpecialCaseJustification] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // Approval/Rejection Modals
@@ -221,6 +227,8 @@ export default function ComparativeStatements() {
           negotiation_notes: negotiationNotes || null,
           price_reasonableness_notes: priceReasonableness || null,
           line_scores: lineScores,
+          special_case: specialCase,
+          special_case_justification: specialCase ? specialCaseJustification.trim() : null,
         },
       });
 
@@ -423,6 +431,11 @@ export default function ComparativeStatements() {
                                     <AlertCircle className="w-3 h-3" /> Non-Lowest (Rationale Provided)
                                   </Badge>
                                 )}
+                                {isSpecialCaseRfq(cs.rfqs) && (
+                                  <Badge className="text-xs bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300">
+                                    Special Case (&lt;3 Quotes)
+                                  </Badge>
+                                )}
                               </div>
                               <p className="text-xs text-slate-500">
                                 RFQ:{" "}
@@ -501,6 +514,12 @@ export default function ComparativeStatements() {
                             <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-900 rounded-lg text-xs text-amber-900 dark:text-amber-200">
                               <span className="font-semibold">Non-Lowest Rationale: </span>
                               {cs.non_lowest_rationale}
+                            </div>
+                          )}
+                          {extractSpecialCaseJustification(cs.rfqs?.notes) && (
+                            <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-900 rounded-lg text-xs text-amber-900 dark:text-amber-200">
+                              <span className="font-semibold">Special Case Justification: </span>
+                              {extractSpecialCaseJustification(cs.rfqs?.notes)}
                             </div>
                           )}
 
@@ -650,13 +669,43 @@ export default function ComparativeStatements() {
               </div>
 
               {selectedRfq && vendorQuotes.length < (selectedRfq.required_min_quotations || 3) && (
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 rounded-lg text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-                  <span>
-                    This RFQ has received <strong>{vendorQuotes.length}</strong> quotation(s). The SOP
-                    requires at least <strong>{selectedRfq.required_min_quotations || 3}</strong>{" "}
-                    vendor quotations before a Comparative Statement can be prepared.
-                  </span>
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 rounded-lg text-xs text-amber-800 dark:text-amber-200 space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>
+                      This RFQ has received <strong>{vendorQuotes.length}</strong> quotation(s). The
+                      SOP requires at least{" "}
+                      <strong>{selectedRfq.required_min_quotations || 3}</strong> vendor quotations
+                      before a Comparative Statement can be prepared.
+                    </span>
+                  </div>
+                  {vendorQuotes.length >= 1 && (
+                    <div className="pt-2 border-t border-amber-200 dark:border-amber-800 space-y-2">
+                      <label className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={specialCase}
+                          onChange={(e) => setSpecialCase(e.target.checked)}
+                          className="rounded border-amber-400"
+                        />
+                        <span>Special Case: Proceed with {vendorQuotes.length} quotation(s)</span>
+                      </label>
+                      {specialCase && (
+                        <div className="space-y-1">
+                          <Label className="text-xs text-amber-900 dark:text-amber-100">
+                            Special Case Justification *
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            value={specialCaseJustification}
+                            onChange={(e) => setSpecialCaseJustification(e.target.value)}
+                            placeholder="Explain why fewer than 3 quotations were received (e.g., OEM sole source, remaining vendors did not respond before deadline)..."
+                            className="text-xs bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -832,7 +881,9 @@ export default function ComparativeStatements() {
                         submitting ||
                         !selectedRfqId ||
                         !recommendedVendorId ||
-                        vendorQuotes.length < (selectedRfq?.required_min_quotations || 3) ||
+                        vendorQuotes.length === 0 ||
+                        (vendorQuotes.length < (selectedRfq?.required_min_quotations || 3) &&
+                          !(specialCase && specialCaseJustification.trim())) ||
                         hasCostOverrun
                       }
                       className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold"

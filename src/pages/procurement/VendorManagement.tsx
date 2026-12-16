@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
+import * as XLSX from "xlsx";
 import { useNavigate } from "@tanstack/react-router";
 import Layout from "@/components/Layout";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -32,6 +34,9 @@ import {
   Ban,
   ShieldAlert,
   Pencil,
+  ClipboardCheck,
+  History,
+  FileSpreadsheet,
 } from "lucide-react";
 import {
   Dialog,
@@ -48,6 +53,7 @@ import {
   listVendorsForReview,
   blacklistVendor,
   updateVendorContact,
+  getVendorHistory,
 } from "@/lib/procurement/vendors.functions";
 import { useAuth } from "@/lib/auth";
 import { PaginationControls } from "@/components/PaginationControls";
@@ -62,6 +68,7 @@ export default function VendorManagement() {
     auth.isReadOnly ? "master_directory" : "apply",
   );
   const [vendors, setVendors] = useState<any[]>([]);
+  const [evaluations, setEvaluations] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [userRoles, setUserRoles] = useState<string[]>([]);
 
@@ -102,11 +109,43 @@ export default function VendorManagement() {
   const [approvalNotes, setApprovalNotes] = useState("");
   const [rejectReason, setRejectReason] = useState("");
 
+  // Vendor History State
+  const [historyVendorId, setHistoryVendorId] = useState<string>("");
+  const [historyData, setHistoryData] = useState<any | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const loadVendorHistory = async (vendorId: string) => {
+    setHistoryVendorId(vendorId);
+    if (!vendorId) {
+      setHistoryData(null);
+      return;
+    }
+    try {
+      setHistoryLoading(true);
+      const res = await (getVendorHistory as any)({ data: { vendor_id: vendorId } });
+      if (!res?.ok) {
+        toast({
+          title: "Failed to load vendor history",
+          description: res?.error || "Error loading history.",
+          variant: "destructive",
+        });
+        setHistoryData(null);
+      } else {
+        setHistoryData(res);
+      }
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const loadVendors = async () => {
     try {
       setIsLoading(true);
       const res = await listVendorsForReview({});
       setVendors(res.vendors || []);
+      setEvaluations(res.evaluations || []);
       setUserRoles(res.roles || []);
     } catch (err) {
       console.error("Failed to load vendors", err);
@@ -496,6 +535,81 @@ export default function VendorManagement() {
   const vendorsPage = usePagedList(vendors);
   const empanelledVendors = vendors.filter((v) => v.status === "empanelled");
 
+  const handleExportVendorHistory = () => {
+    if (!historyData) return;
+    const wb = XLSX.utils.book_new();
+    const v = historyData.vendor;
+    const sum = historyData.summary;
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet([
+        {
+          Vendor_Name: v.name,
+          Status: v.status,
+          GST_Number: v.gst_number || "—",
+          PAN_Number: v.pan_number || "—",
+          Total_POs: sum.totalPos,
+          Committed_PO_Value_INR: Number(sum.totalPoValue || 0),
+          Total_Invoices: sum.totalInvoices,
+          Total_Invoiced_INR: Number(sum.totalInvoicedValue || 0),
+          Total_Paid_INR: Number(sum.totalPaidValue || 0),
+          RFQs_Invited: sum.totalRfqsInvited,
+          Quotes_Submitted: sum.totalQuotesSubmitted,
+        },
+      ]),
+      "Summary",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.pos ?? []).map((po: any) => ({
+          PO_Number: po.po_number,
+          PR_Number: po.purchase_requisitions?.pr_number || "—",
+          Scope: po.purchase_requisitions?.scope || "—",
+          Date: po.created_at?.slice(0, 10) || "—",
+          Total_Amount_INR: Number(po.total_amount || 0),
+          Status: po.status,
+        })),
+      ),
+      "Purchase Orders",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.invoices ?? []).map((inv: any) => ({
+          Invoice_Number: inv.invoice_number,
+          PO_Number: inv.purchase_orders?.po_number || "—",
+          Date: inv.created_at?.slice(0, 10) || "—",
+          Invoice_Amount_INR: Number(inv.invoice_amount || 0),
+          Approved_Amount_INR: Number(inv.approved_amount ?? inv.invoice_amount ?? 0),
+          Match_Status: inv.match_status,
+          Payment_Ref: inv.payment_ref || "—",
+        })),
+      ),
+      "Invoices & Payments",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.rfqs ?? []).map((rv: any) => ({
+          RFQ_Number: rv.rfqs?.rfq_number || "—",
+          Invited_On: rv.sent_at?.slice(0, 10) || "—",
+          Quoted_Total_INR: rv.quoted_total != null ? Number(rv.quoted_total) : "",
+          RFQ_Status: rv.rfqs?.status || "—",
+        })),
+      ),
+      "RFQs & Quotations",
+    );
+
+    const safeName = String(v.name || "Vendor").replace(/[^a-zA-Z0-9_-]+/g, "_");
+    XLSX.writeFile(wb, `Vendor_History_${safeName}.xlsx`);
+    toast({ title: "Excel Exported", description: `Downloaded history for ${v.name}.` });
+  };
+
   return (
     <Layout>
       <div className="w-full max-w-full space-y-8 pb-12">
@@ -562,6 +676,12 @@ export default function VendorManagement() {
                 className="font-semibold text-xs sm:text-sm py-2 px-3 sm:px-4 whitespace-nowrap rounded-lg data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:shadow-sm shrink-0"
               >
                 4. Vendor Master ({vendors.length})
+              </TabsTrigger>
+              <TabsTrigger
+                value="history"
+                className="font-semibold text-xs sm:text-sm py-2 px-3 sm:px-4 whitespace-nowrap rounded-lg data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:shadow-sm shrink-0"
+              >
+                5. Vendor History
               </TabsTrigger>
             </TabsList>
           </div>
@@ -746,7 +866,8 @@ export default function VendorManagement() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                {appliedVendors.length === 0 ? (
+                {vendors.filter((v) => v.status !== "blacklisted" && v.status !== "debarred")
+                  .length === 0 ? (
                   <div className="py-12 text-center">
                     <div className="flex flex-col items-center justify-center">
                       <svg
@@ -781,12 +902,13 @@ export default function VendorManagement() {
                           <SelectItem value="__none" disabled>
                             Select an option
                           </SelectItem>
-                          {appliedVendors.map((v) => (
-                            <SelectItem key={v.id} value={v.id}>
-                              {v.name} (GST: {v.gst_number || "N/A"}, Applied:{" "}
-                              {v.created_at?.slice(0, 10)})
-                            </SelectItem>
-                          ))}
+                          {vendors
+                            .filter((v) => v.status !== "blacklisted" && v.status !== "debarred")
+                            .map((v) => (
+                              <SelectItem key={v.id} value={v.id}>
+                                {v.name} ({v.status} · GST: {v.gst_number || "N/A"})
+                              </SelectItem>
+                            ))}
                         </SelectContent>
                       </Select>
                     </div>
@@ -1067,7 +1189,82 @@ export default function VendorManagement() {
                           v.status === "blacklisted" ||
                           v.status === "suspended";
 
-                        return (
+                        const handleExportVendorHistory = () => {
+    if (!historyData) return;
+    const wb = XLSX.utils.book_new();
+    const v = historyData.vendor;
+    const sum = historyData.summary;
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet([
+        {
+          Vendor_Name: v.name,
+          Status: v.status,
+          GST_Number: v.gst_number || "—",
+          PAN_Number: v.pan_number || "—",
+          Total_POs: sum.totalPos,
+          Committed_PO_Value_INR: Number(sum.totalPoValue || 0),
+          Total_Invoices: sum.totalInvoices,
+          Total_Invoiced_INR: Number(sum.totalInvoicedValue || 0),
+          Total_Paid_INR: Number(sum.totalPaidValue || 0),
+          RFQs_Invited: sum.totalRfqsInvited,
+          Quotes_Submitted: sum.totalQuotesSubmitted,
+        },
+      ]),
+      "Summary",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.pos ?? []).map((po: any) => ({
+          PO_Number: po.po_number,
+          PR_Number: po.purchase_requisitions?.pr_number || "—",
+          Scope: po.purchase_requisitions?.scope || "—",
+          Date: po.created_at?.slice(0, 10) || "—",
+          Total_Amount_INR: Number(po.total_amount || 0),
+          Status: po.status,
+        })),
+      ),
+      "Purchase Orders",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.invoices ?? []).map((inv: any) => ({
+          Invoice_Number: inv.invoice_number,
+          PO_Number: inv.purchase_orders?.po_number || "—",
+          Date: inv.created_at?.slice(0, 10) || "—",
+          Invoice_Amount_INR: Number(inv.invoice_amount || 0),
+          Approved_Amount_INR: Number(inv.approved_amount ?? inv.invoice_amount ?? 0),
+          Match_Status: inv.match_status,
+          Payment_Ref: inv.payment_ref || "—",
+        })),
+      ),
+      "Invoices & Payments",
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        (historyData.rfqs ?? []).map((rv: any) => ({
+          RFQ_Number: rv.rfqs?.rfq_number || "—",
+          Invited_On: rv.sent_at?.slice(0, 10) || "—",
+          Quoted_Total_INR: rv.quoted_total != null ? Number(rv.quoted_total) : "",
+          RFQ_Status: rv.rfqs?.status || "—",
+        })),
+      ),
+      "RFQs & Quotations",
+    );
+
+    const safeName = String(v.name || "Vendor").replace(/[^a-zA-Z0-9_-]+/g, "_");
+    XLSX.writeFile(wb, `Vendor_History_${safeName}.xlsx`);
+    toast({ title: "Excel Exported", description: `Downloaded history for ${v.name}.` });
+  };
+
+  return (
                           <div
                             key={v.id}
                             className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm"
@@ -1115,16 +1312,48 @@ export default function VendorManagement() {
                               </div>
                             </div>
 
-                            <div className="flex-shrink-0 flex items-center gap-2">
-                              {(userRoles.includes("evp") || userRoles.includes("admin")) && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 text-xs font-medium text-[#0B1437] hover:text-white bg-slate-50 hover:bg-[#0B1437] border-slate-200 shadow-sm rounded-full transition-colors"
-                                  onClick={() => handleOpenEditContact(v)}
-                                >
-                                  <Pencil className="w-3.5 h-3.5 mr-1.5" /> Edit Contact
-                                </Button>
+                            <div className="flex-shrink-0 flex flex-wrap items-center gap-2">
+                              {(userRoles.includes("evp") ||
+                                userRoles.includes("admin") ||
+                                userRoles.includes("procurement_officer")) && (
+                                <>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-8 text-xs font-medium text-[#0B1437] hover:text-white bg-slate-50 hover:bg-[#0B1437] border-slate-200 shadow-sm rounded-full transition-colors"
+                                    onClick={() => handleOpenEditContact(v)}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5 mr-1.5" /> Edit Contact
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-8 text-xs font-medium bg-white text-slate-800 hover:bg-slate-50 hover:text-slate-950 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white shadow-sm"
+                                    onClick={() => {
+                                      setEvaluatingVendorId(v.id);
+                                      const existing = evaluations.find((ev) => ev.vendor_id === v.id);
+                                      if (existing) {
+                                        setTechScore(Number(existing.technical_capability ?? 85));
+                                        setExpScore(
+                                          Number(existing.experience_past_performance ?? 80),
+                                        );
+                                        setSupportScore(Number(existing.service_support ?? 90));
+                                        setFinancialScore(
+                                          Number(existing.financial_reasonableness ?? 85),
+                                        );
+                                        setDecision(
+                                          existing.decision === "not_recommend"
+                                            ? "not_recommend"
+                                            : "recommend",
+                                        );
+                                        setEvalNotes(existing.notes ?? "");
+                                      }
+                                      setActiveTab("evaluate");
+                                    }}
+                                  >
+                                    <ClipboardCheck className="w-3.5 h-3.5 mr-1.5" /> Edit Evaluation
+                                  </Button>
+                                </>
                               )}
                               {(userRoles.includes("evp") || userRoles.includes("admin")) &&
                                 !isDebarred && (
@@ -1141,6 +1370,17 @@ export default function VendorManagement() {
                                 variant="outline"
                                 size="sm"
                                 className="h-8 text-xs font-medium bg-white text-slate-800 hover:bg-slate-50 hover:text-slate-950 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white shadow-sm"
+                                onClick={() => {
+                                  setActiveTab("history");
+                                  loadVendorHistory(v.id);
+                                }}
+                              >
+                                <History className="w-3.5 h-3.5 mr-1.5" /> History
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-8 text-xs font-medium bg-white text-slate-800 hover:bg-slate-50 hover:text-slate-950 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white shadow-sm"
                                 onClick={() => setViewDetailsVendor(v)}
                               >
                                 <Eye className="w-3.5 h-3.5 mr-1.5" /> View Details
@@ -1153,6 +1393,264 @@ export default function VendorManagement() {
                     </div>
                   )}
                 </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* TAB 5: VENDOR HISTORY */}
+          <TabsContent value="history">
+            <Card className="shadow-sm border-slate-200 dark:border-slate-800">
+              <CardHeader>
+                <CardTitle className="text-lg flex items-center gap-2">
+                  <History className="w-5 h-5 text-indigo-600" /> Vendor Purchase &amp; Spend History
+                </CardTitle>
+                <CardDescription>
+                  Select any vendor to inspect total spend, purchase orders, invoices/payments, and RFQ participation.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                  <div className="w-full max-w-md space-y-1.5">
+                    <Label>Select Vendor</Label>
+                    <Select value={historyVendorId} onValueChange={loadVendorHistory}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Choose a vendor..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {vendors.map((v) => (
+                          <SelectItem key={v.id} value={v.id}>
+                            {v.name} ({v.status})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {historyData && (
+                    <Button
+                      onClick={handleExportVendorHistory}
+                      className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold self-start sm:self-auto"
+                    >
+                      <FileSpreadsheet className="h-4 w-4" />
+                      Export Vendor History (.xlsx)
+                    </Button>
+                  )}
+                </div>
+
+                {historyLoading ? (
+                  <div className="py-12 text-center text-sm text-slate-500">
+                    Loading vendor history...
+                  </div>
+                ) : !historyData ? (
+                  <div className="py-12 text-center text-sm text-slate-500">
+                    Select a vendor above (or click History on any vendor in Vendor Master) to view full spend and order details.
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {/* Summary KPI Cards */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="rounded-xl border p-4 bg-slate-50/70 dark:bg-slate-900/50">
+                        <p className="text-xs text-slate-500">Purchase Orders</p>
+                        <p className="text-2xl font-bold mt-1">{historyData.summary.totalPos}</p>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Committed: ₹
+                          {Number(historyData.summary.totalPoValue || 0).toLocaleString("en-IN")}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border p-4 bg-slate-50/70 dark:bg-slate-900/50">
+                        <p className="text-xs text-slate-500">Total Paid (Disbursed)</p>
+                        <p className="text-2xl font-bold mt-1 text-emerald-700 dark:text-emerald-400">
+                          ₹{Number(historyData.summary.totalPaidValue || 0).toLocaleString("en-IN")}
+                        </p>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Invoiced: ₹
+                          {Number(historyData.summary.totalInvoicedValue || 0).toLocaleString(
+                            "en-IN",
+                          )}{" "}
+                          ({historyData.summary.totalInvoices} inv)
+                        </p>
+                      </div>
+                      <div className="rounded-xl border p-4 bg-slate-50/70 dark:bg-slate-900/50">
+                        <p className="text-xs text-slate-500">RFQ Participation</p>
+                        <p className="text-2xl font-bold mt-1">
+                          {historyData.summary.totalQuotesSubmitted} /{" "}
+                          {historyData.summary.totalRfqsInvited}
+                        </p>
+                        <p className="text-xs text-slate-600 mt-1">Quotes submitted / invited</p>
+                      </div>
+                      <div className="rounded-xl border p-4 bg-slate-50/70 dark:bg-slate-900/50">
+                        <p className="text-xs text-slate-500">Status &amp; Rating</p>
+                        <p className="text-lg font-bold mt-1 capitalize">
+                          {historyData.vendor.status}
+                        </p>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {historyData.latestRating?.weighted_score != null
+                            ? `Annual Rating: ${historyData.latestRating.weighted_score}%`
+                            : historyData.latestEvaluation
+                              ? `Eval Decision: ${historyData.latestEvaluation.decision}`
+                              : "No rating recorded yet"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Purchase Orders */}
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold">
+                        Purchase Orders ({historyData.pos.length})
+                      </h3>
+                      <div className="rounded-md border overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="bg-slate-50 dark:bg-slate-900 text-xs text-slate-500">
+                            <tr>
+                              <th className="text-left p-2.5">PO #</th>
+                              <th className="text-left p-2.5">PR #</th>
+                              <th className="text-left p-2.5">Scope</th>
+                              <th className="text-left p-2.5">Date</th>
+                              <th className="text-right p-2.5">Total Amount</th>
+                              <th className="text-left p-2.5">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {historyData.pos.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="p-4 text-center text-slate-500 text-xs">
+                                  No purchase orders issued to this vendor yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              historyData.pos.map((po: any) => (
+                                <tr key={po.id}>
+                                  <td className="p-2.5 font-medium whitespace-nowrap">
+                                    {po.po_number}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {po.purchase_requisitions?.pr_number || "—"}
+                                  </td>
+                                  <td className="p-2.5 max-w-xs truncate">
+                                    {po.purchase_requisitions?.scope || "—"}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {po.created_at?.slice(0, 10) || "—"}
+                                  </td>
+                                  <td className="p-2.5 text-right whitespace-nowrap font-medium">
+                                    ₹{Number(po.total_amount || 0).toLocaleString("en-IN")}
+                                  </td>
+                                  <td className="p-2.5">
+                                    <Badge variant="outline">{po.status}</Badge>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* Invoices & Payments */}
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold">
+                        Invoices &amp; Payments ({historyData.invoices.length})
+                      </h3>
+                      <div className="rounded-md border overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="bg-slate-50 dark:bg-slate-900 text-xs text-slate-500">
+                            <tr>
+                              <th className="text-left p-2.5">Invoice #</th>
+                              <th className="text-left p-2.5">PO #</th>
+                              <th className="text-left p-2.5">Date</th>
+                              <th className="text-right p-2.5">Invoice Amt</th>
+                              <th className="text-right p-2.5">Approved Amt</th>
+                              <th className="text-left p-2.5">Match Status</th>
+                              <th className="text-left p-2.5">Payment Ref</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {historyData.invoices.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="p-4 text-center text-slate-500 text-xs">
+                                  No invoices logged for this vendor yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              historyData.invoices.map((inv: any) => (
+                                <tr key={inv.id}>
+                                  <td className="p-2.5 font-medium whitespace-nowrap">
+                                    {inv.invoice_number}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {inv.purchase_orders?.po_number || "—"}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {inv.created_at?.slice(0, 10) || "—"}
+                                  </td>
+                                  <td className="p-2.5 text-right whitespace-nowrap">
+                                    ₹{Number(inv.invoice_amount || 0).toLocaleString("en-IN")}
+                                  </td>
+                                  <td className="p-2.5 text-right whitespace-nowrap font-medium">
+                                    ₹
+                                    {Number(
+                                      inv.approved_amount ?? inv.invoice_amount ?? 0,
+                                    ).toLocaleString("en-IN")}
+                                  </td>
+                                  <td className="p-2.5">
+                                    <Badge variant="outline">{inv.match_status}</Badge>
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">{inv.payment_ref}</td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* RFQ Participation */}
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold">
+                        RFQs &amp; Quotations ({historyData.rfqs.length})
+                      </h3>
+                      <div className="rounded-md border overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="bg-slate-50 dark:bg-slate-900 text-xs text-slate-500">
+                            <tr>
+                              <th className="text-left p-2.5">RFQ #</th>
+                              <th className="text-left p-2.5">Invited On</th>
+                              <th className="text-right p-2.5">Quoted Total</th>
+                              <th className="text-left p-2.5">RFQ Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {historyData.rfqs.length === 0 ? (
+                              <tr>
+                                <td colSpan={4} className="p-4 text-center text-slate-500 text-xs">
+                                  No RFQ invitations for this vendor yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              historyData.rfqs.map((rv: any) => (
+                                <tr key={rv.id}>
+                                  <td className="p-2.5 font-medium whitespace-nowrap">
+                                    {rv.rfqs?.rfq_number || "—"}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {rv.sent_at?.slice(0, 10) || "—"}
+                                  </td>
+                                  <td className="p-2.5 text-right whitespace-nowrap">
+                                    {rv.quoted_total != null
+                                      ? `₹${Number(rv.quoted_total).toLocaleString("en-IN")}`
+                                      : "—"}
+                                  </td>
+                                  <td className="p-2.5">
+                                    <Badge variant="outline">{rv.rfqs?.status || "—"}</Badge>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

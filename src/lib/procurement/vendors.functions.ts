@@ -115,16 +115,30 @@ export const evaluateVendor = createServerFn({ method: "POST" })
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { error } = await supabaseAdmin.from("vendor_evaluations").insert({
-      vendor_id: data.vendor_id,
+    const { data: existingEval } = await supabaseAdmin
+      .from("vendor_evaluations")
+      .select("id")
+      .eq("vendor_id", data.vendor_id)
+      .order("decided_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const evalPayload = {
       technical_capability: data.technical_capability,
       experience_past_performance: data.experience_past_performance,
       service_support: data.service_support,
       financial_reasonableness: data.financial_reasonableness,
       decision: data.decision,
       decided_by: context.userId,
+      decided_at: new Date().toISOString(),
       notes: data.notes ?? null,
-    });
+    };
+
+    const { error } = existingEval
+      ? await supabaseAdmin.from("vendor_evaluations").update(evalPayload).eq("id", existingEval.id)
+      : await supabaseAdmin
+          .from("vendor_evaluations")
+          .insert({ vendor_id: data.vendor_id, ...evalPayload });
     if (error) return { ok: false as const, error: error.message };
 
     const { error: updateError } = await supabaseAdmin
@@ -286,9 +300,9 @@ export const listVendorsForReview = createServerFn({ method: "POST" })
     const { data: evals } = await supabaseAdmin
       .from("vendor_evaluations")
       .select(
-        "id, vendor_id, technical_capability, experience_past_performance, service_support, financial_reasonableness, decision, notes, created_at, decided_at",
+        "id, vendor_id, technical_capability, experience_past_performance, service_support, financial_reasonableness, decision, notes, decided_at",
       )
-      .order("created_at", { ascending: false });
+      .order("decided_at", { ascending: false });
 
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const roles = await getCallerRoles(context.supabase as any, context.userId);
@@ -348,4 +362,130 @@ export const updateVendorContact = createServerFn({ method: "POST" })
     if (updateErr) return { ok: false as const, error: updateErr.message };
 
     return { ok: true as const, updatedDetails };
+  });
+
+export const getVendorHistory = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { vendor_id: string }) => input)
+  .handler(async ({ data, context }) => {
+    const { held } = await rolesOf(context);
+    const d = deny(
+      held,
+      [
+        "admin",
+        "evp",
+        "procurement_officer",
+        "procurement_executive",
+        "purchase_committee",
+        "finance",
+        "auditor",
+        "corporate_office",
+      ],
+      "view vendor history",
+    );
+    if (d) return d;
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const [
+      { data: vendor },
+      { data: pos },
+      { data: invoices },
+      { data: payments },
+      { data: rfqInvites },
+      { data: quoteLines },
+      { data: evaluations },
+      { data: ratings },
+    ] = await Promise.all([
+      supabaseAdmin.from("vendors").select("*").eq("id", data.vendor_id).maybeSingle(),
+      supabaseAdmin
+        .from("purchase_orders")
+        .select("*, purchase_requisitions(pr_number, scope, category)")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin
+        .from("invoices")
+        .select("*, purchase_orders(po_number)")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin.from("payments").select("*"),
+      supabaseAdmin
+        .from("rfq_vendors")
+        .select("*, rfqs(rfq_number, status, created_at)")
+        .eq("vendor_id", data.vendor_id)
+        .order("sent_at", { ascending: false }),
+      supabaseAdmin
+        .from("quotation_lines")
+        .select("id, rfq_id, total_price")
+        .eq("vendor_id", data.vendor_id),
+      supabaseAdmin
+        .from("vendor_evaluations")
+        .select("*")
+        .eq("vendor_id", data.vendor_id)
+        .order("decided_at", { ascending: false })
+        .limit(1),
+      supabaseAdmin
+        .from("vendor_ratings")
+        .select("*")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false })
+        .limit(1),
+    ]);
+
+    if (!vendor) return { ok: false as const, error: "Vendor not found." };
+
+    const payByInvoice = new Map<string, any>();
+    for (const p of payments ?? []) {
+      if (p.invoice_id) payByInvoice.set(p.invoice_id, p);
+    }
+
+    const quoteTotalByRfq = new Map<string, number>();
+    for (const q of quoteLines ?? []) {
+      quoteTotalByRfq.set(
+        q.rfq_id,
+        (quoteTotalByRfq.get(q.rfq_id) ?? 0) + Number(q.total_price || 0),
+      );
+    }
+
+    const enrichedInvoices = (invoices ?? []).map((inv: any) => {
+      const pay = payByInvoice.get(inv.id);
+      return {
+        ...inv,
+        payment_ref: pay?.utr_number || pay?.reference_number || "—",
+        paid_at: pay?.paid_at || pay?.created_at || null,
+      };
+    });
+
+    const enrichedRfqs = (rfqInvites ?? []).map((rv: any) => ({
+      ...rv,
+      quoted_total: quoteTotalByRfq.get(rv.rfq_id) ?? null,
+    }));
+
+    const totalPoValue = (pos ?? []).reduce((s: number, p: any) => s + Number(p.total_amount || 0), 0);
+    const totalInvoicedValue = enrichedInvoices.reduce(
+      (s: number, i: any) => s + Number(i.invoice_amount || 0),
+      0,
+    );
+    const totalPaidValue = enrichedInvoices
+      .filter((i: any) => i.match_status === "paid")
+      .reduce((s: number, i: any) => s + Number(i.approved_amount ?? i.invoice_amount ?? 0), 0);
+
+    return {
+      ok: true as const,
+      vendor,
+      pos: pos ?? [],
+      invoices: enrichedInvoices,
+      rfqs: enrichedRfqs,
+      latestEvaluation: evaluations?.[0] ?? null,
+      latestRating: ratings?.[0] ?? null,
+      summary: {
+        totalPos: (pos ?? []).length,
+        totalPoValue,
+        totalInvoices: enrichedInvoices.length,
+        totalInvoicedValue,
+        totalPaidValue,
+        totalRfqsInvited: enrichedRfqs.length,
+        totalQuotesSubmitted: enrichedRfqs.filter((r: any) => r.response_received_at || r.quoted_total !== null).length,
+      },
+    };
   });

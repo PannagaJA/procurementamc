@@ -7,6 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import {
+  extractSpecialCaseJustification,
+  isSpecialCaseRfq,
+} from "@/lib/procurement/specialCase";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -25,6 +29,7 @@ import { approvePo, rejectPo } from "@/lib/procurement/po.functions";
 import { approveInvoice, decideDeviation } from "@/lib/procurement/invoice.functions";
 import { approveEmergency } from "@/lib/procurement/emergency.functions";
 import { decideRateContract } from "@/lib/procurement/rateContract.functions";
+import { approveEmpanelment, rejectEmpanelment } from "@/lib/procurement/vendors.functions";
 import { rateCategoryLabel } from "@/lib/procurement/rateContracts";
 import {
   DropdownMenu,
@@ -79,6 +84,7 @@ export default function MyApprovals() {
   const invPage = usePagedList<any>(data?.invoices);
   const epPage = usePagedList<any>(data?.emergencyProcurements);
   const rcPage = usePagedList<any>(data?.rateContracts);
+  const vendorPage = usePagedList<any>(data?.vendors);
 
   const showHistory = (f: typeof historyTypeFilter) =>
     historyTypeFilter === "all" || historyTypeFilter === f;
@@ -114,6 +120,8 @@ export default function MyApprovals() {
     | "ep_reject"
     | "rc_approve"
     | "rc_reject"
+    | "vendor_approve"
+    | "vendor_reject"
   >("pr_approve");
   const [activeItem, setActiveItem] = useState<any>(null);
   const [remarks, setRemarks] = useState("");
@@ -150,6 +158,7 @@ export default function MyApprovals() {
   const { userId } = useAuth();
   const { data: livePending } = useQuery<any>({
     queryKey: ["my-pending-approvals", userId],
+    queryFn: () => getMyPendingApprovals({}),
     enabled: false,
   });
   useEffect(() => {
@@ -302,6 +311,22 @@ export default function MyApprovals() {
             ? `${activeItem.contract_number} now covers purchases until ${activeItem.valid_to}.`
             : `${activeItem.contract_number} won't be used.`,
         });
+      } else if (dialogType === "vendor_approve" || dialogType === "vendor_reject") {
+        const approved = dialogType === "vendor_approve";
+        const res = approved
+          ? await approveEmpanelment({
+              data: { vendor_id: activeItem.id, notes: remarks.trim() || null },
+            })
+          : await rejectEmpanelment({
+              data: { vendor_id: activeItem.id, reason: remarks.trim() },
+            });
+        if (!res.ok) throw new Error((res as any).error);
+        toast({
+          title: approved ? "Vendor Empanelled" : "Vendor Application Rejected",
+          description: approved
+            ? `${activeItem.name} is now empanelled for 1 year.`
+            : `${activeItem.name} application has been rejected.`,
+        });
       }
 
       setDialogOpen(false);
@@ -391,6 +416,14 @@ export default function MyApprovals() {
       icon: ScrollText,
       color: "text-violet-600",
       count: counts.rateContracts ?? 0,
+    },
+    {
+      id: "vendors",
+      label: "Vendors",
+      fullLabel: "Vendor Empanelment (EVP)",
+      icon: FileSpreadsheet,
+      color: "text-teal-600",
+      count: counts.vendors ?? 0,
     },
     {
       id: "history",
@@ -590,6 +623,7 @@ export default function MyApprovals() {
             )}
           </TabsContent>
 
+
           {/* Comparative Statements Tab */}
           <TabsContent value="css" className="space-y-3">
             {loading ? (
@@ -634,6 +668,11 @@ export default function MyApprovals() {
                           <Badge variant="outline">
                             {cs.is_lowest_price ? "L1 Lowest" : "Non-Lowest Quote"}
                           </Badge>
+                          {isSpecialCaseRfq(cs.rfqs) && (
+                            <Badge className="text-xs bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300">
+                              Special Case (&lt;3 Quotes)
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           Recommended Vendor:{" "}
@@ -668,6 +707,12 @@ export default function MyApprovals() {
                           {cs.non_lowest_rationale}
                         </div>
                       )}
+                      {extractSpecialCaseJustification(cs.rfqs?.notes) && (
+                        <div className="p-2 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 rounded text-amber-900 dark:text-amber-200">
+                          <span className="font-semibold">Special Case Justification: </span>
+                          {extractSpecialCaseJustification(cs.rfqs?.notes)}
+                        </div>
+                      )}
                       <div className="p-2 bg-slate-50 dark:bg-slate-900 rounded text-slate-500">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
                           Routing Rule:{" "}
@@ -681,6 +726,7 @@ export default function MyApprovals() {
               </>
             )}
           </TabsContent>
+
 
           {/* Purchase Orders Tab */}
           <TabsContent value="pos" className="space-y-3">
@@ -776,6 +822,7 @@ export default function MyApprovals() {
             )}
           </TabsContent>
 
+
           {/* Amendments Tab */}
           <TabsContent value="amendments" className="space-y-3">
             {loading ? (
@@ -857,6 +904,7 @@ export default function MyApprovals() {
               </>
             )}
           </TabsContent>
+
 
           {/* Invoices Tab */}
           <TabsContent value="invoices" className="space-y-3">
@@ -963,6 +1011,7 @@ export default function MyApprovals() {
             )}
           </TabsContent>
 
+
           {/* Emergency Tab */}
           <TabsContent value="emergency" className="space-y-3">
             {loading ? (
@@ -1047,6 +1096,7 @@ export default function MyApprovals() {
               </>
             )}
           </TabsContent>
+
 
           {/* Rate Contracts Tab (SOP Section VI: approved by the EVP, from 3+ quotations) */}
           <TabsContent value="rateContracts" className="space-y-3">
@@ -1166,6 +1216,61 @@ export default function MyApprovals() {
               </>
             )}
           </TabsContent>
+
+          {/* Vendor Empanelment Tab */}
+          <TabsContent value="vendors" className="space-y-3">
+            {loading ? (
+              <p className="text-sm text-slate-500">Loading vendor applications...</p>
+            ) : !data?.vendors?.length ? (
+              <Card>
+                <CardContent className="py-12 text-center text-slate-500">
+                  No vendor empanelment applications awaiting EVP approval.
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                {vendorPage.pageItems.map((v: any) => (
+                  <Card key={v.id} className="border-slate-200 dark:border-slate-800">
+                    <CardHeader className="p-4 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-base text-slate-900 dark:text-white">
+                            {v.name}
+                          </span>
+                          <Badge variant="outline" className="text-xs">
+                            {v.status}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          GST: {v.gst_number || "N/A"} • PAN: {v.pan_number || "N/A"} • Applied:{" "}
+                          {v.created_at?.slice(0, 10) || "—"}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 my-1">
+                        <Button
+                          size="sm"
+                          onClick={() => handleOpenAction(v, "vendor_approve")}
+                          className="bg-[#0B1437] hover:bg-[#111f54] text-white gap-1 rounded-full font-semibold"
+                        >
+                          <CheckCircle className="w-3.5 h-3.5" /> Approve (1 Yr)
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={() => handleOpenAction(v, "vendor_reject")}
+                          className="gap-1"
+                        >
+                          <XCircle className="w-3.5 h-3.5" /> Reject
+                        </Button>
+                      </div>
+                    </CardHeader>
+                  </Card>
+                ))}
+                <PaginationControls {...vendorPage.controls} />
+              </>
+            )}
+          </TabsContent>
+
 
           {/* History Tab */}
           <TabsContent value="history" className="space-y-4">

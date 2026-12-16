@@ -21,6 +21,7 @@ import { Route as RaiseTicketRouteImport } from './routes/raise-ticket'
 import { Route as RequestQuotationRouteImport } from './routes/request-quotation'
 import { Route as UserDashboardRouteImport } from './routes/user-dashboard'
 import { Route as UsersRouteImport } from './routes/users'
+import { Route as VendorTermsRouteImport } from './routes/vendor-terms'
 import { Route as AdminTicketsRouteImport } from './routes/admin.tickets'
 import { Route as HodIndexRouteImport } from './routes/hod.index'
 import { Route as InventoryIndexRouteImport } from './routes/inventory.index'
@@ -34,13 +35,16 @@ import { Route as PrincipalIndexRouteImport } from './routes/principal.index'
 import { Route as PrincipalApprovalsRouteImport } from './routes/principal.approvals'
 import { Route as ProcurementIndexRouteImport } from './routes/procurement.index'
 import { Route as ProcurementApprovalsRouteImport } from './routes/procurement.approvals'
+import { Route as ProcurementAuditLogsRouteImport } from './routes/procurement.audit-logs'
 import { Route as ProcurementBudgetsRouteImport } from './routes/procurement.budgets'
 import { Route as ProcurementCsRouteImport } from './routes/procurement.cs'
 import { Route as ProcurementEmergencyRouteImport } from './routes/procurement.emergency'
 import { Route as ProcurementGrnsRouteImport } from './routes/procurement.grns'
 import { Route as ProcurementInvoicesRouteImport } from './routes/procurement.invoices'
 import { Route as ProcurementOrdersRouteImport } from './routes/procurement.orders'
+import { Route as ProcurementPerformanceRouteImport } from './routes/procurement.performance'
 import { Route as ProcurementRaisePrRouteImport } from './routes/procurement.raise-pr'
+import { Route as ProcurementReportsRouteImport } from './routes/procurement.reports'
 import { Route as ProcurementRfqsRouteImport } from './routes/procurement.rfqs'
 import { Route as ProcurementVendorRatingsRouteImport } from './routes/procurement.vendor-ratings'
 import { Route as ProcurementVendorsRouteImport } from './routes/procurement.vendors'
@@ -114,6 +118,11 @@ const UsersRoute = UsersRouteImport.update({
   path: '/users',
   getParentRoute: () => rootRouteImport,
 } as any)
+const VendorTermsRoute = VendorTermsRouteImport.update({
+  id: '/vendor-terms',
+  path: '/vendor-terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdminTicketsRoute = AdminTicketsRouteImport.update({
   id: '/admin/tickets',
   path: '/admin/tickets',
@@ -179,6 +188,11 @@ const ProcurementApprovalsRoute = ProcurementApprovalsRouteImport.update({
   path: '/procurement/approvals',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProcurementAuditLogsRoute = ProcurementAuditLogsRouteImport.update({
+  id: '/procurement/audit-logs',
+  path: '/procurement/audit-logs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProcurementBudgetsRoute = ProcurementBudgetsRouteImport.update({
   id: '/procurement/budgets',
   path: '/procurement/budgets',
@@ -209,9 +223,19 @@ const ProcurementOrdersRoute = ProcurementOrdersRouteImport.update({
   path: '/procurement/orders',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProcurementPerformanceRoute = ProcurementPerformanceRouteImport.update({
+  id: '/procurement/performance',
+  path: '/procurement/performance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProcurementRaisePrRoute = ProcurementRaisePrRouteImport.update({
   id: '/procurement/raise-pr',
   path: '/procurement/raise-pr',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProcurementReportsRoute = ProcurementReportsRouteImport.update({
+  id: '/procurement/reports',
+  path: '/procurement/reports',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProcurementRfqsRoute = ProcurementRfqsRouteImport.update({
@@ -289,6 +313,7 @@ export interface FileRoutesByFullPath {
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
   '/users': typeof UsersRoute
+  '/vendor-terms': typeof VendorTermsRoute
   '/admin/tickets': typeof AdminTicketsRoute
   '/inventory/$id': typeof InventoryIdRouteWithChildren
   '/librarian/books': typeof LibrarianBooksRoute
@@ -297,13 +322,16 @@ export interface FileRoutesByFullPath {
   '/librarian/return': typeof LibrarianReturnRoute
   '/principal/approvals': typeof PrincipalApprovalsRoute
   '/procurement/approvals': typeof ProcurementApprovalsRoute
+  '/procurement/audit-logs': typeof ProcurementAuditLogsRoute
   '/procurement/budgets': typeof ProcurementBudgetsRoute
   '/procurement/cs': typeof ProcurementCsRoute
   '/procurement/emergency': typeof ProcurementEmergencyRoute
   '/procurement/grns': typeof ProcurementGrnsRoute
   '/procurement/invoices': typeof ProcurementInvoicesRoute
   '/procurement/orders': typeof ProcurementOrdersRoute
+  '/procurement/performance': typeof ProcurementPerformanceRoute
   '/procurement/raise-pr': typeof ProcurementRaisePrRoute
+  '/procurement/reports': typeof ProcurementReportsRoute
   '/procurement/rfqs': typeof ProcurementRfqsRoute
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
@@ -335,6 +363,7 @@ export interface FileRoutesByTo {
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
   '/users': typeof UsersRoute
+  '/vendor-terms': typeof VendorTermsRoute
   '/admin/tickets': typeof AdminTicketsRoute
   '/inventory/$id': typeof InventoryIdRouteWithChildren
   '/librarian/books': typeof LibrarianBooksRoute
@@ -343,13 +372,16 @@ export interface FileRoutesByTo {
   '/librarian/return': typeof LibrarianReturnRoute
   '/principal/approvals': typeof PrincipalApprovalsRoute
   '/procurement/approvals': typeof ProcurementApprovalsRoute
+  '/procurement/audit-logs': typeof ProcurementAuditLogsRoute
   '/procurement/budgets': typeof ProcurementBudgetsRoute
   '/procurement/cs': typeof ProcurementCsRoute
   '/procurement/emergency': typeof ProcurementEmergencyRoute
   '/procurement/grns': typeof ProcurementGrnsRoute
   '/procurement/invoices': typeof ProcurementInvoicesRoute
   '/procurement/orders': typeof ProcurementOrdersRoute
+  '/procurement/performance': typeof ProcurementPerformanceRoute
   '/procurement/raise-pr': typeof ProcurementRaisePrRoute
+  '/procurement/reports': typeof ProcurementReportsRoute
   '/procurement/rfqs': typeof ProcurementRfqsRoute
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
@@ -382,6 +414,7 @@ export interface FileRoutesById {
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
   '/users': typeof UsersRoute
+  '/vendor-terms': typeof VendorTermsRoute
   '/admin/tickets': typeof AdminTicketsRoute
   '/inventory/$id': typeof InventoryIdRouteWithChildren
   '/librarian/books': typeof LibrarianBooksRoute
@@ -390,13 +423,16 @@ export interface FileRoutesById {
   '/librarian/return': typeof LibrarianReturnRoute
   '/principal/approvals': typeof PrincipalApprovalsRoute
   '/procurement/approvals': typeof ProcurementApprovalsRoute
+  '/procurement/audit-logs': typeof ProcurementAuditLogsRoute
   '/procurement/budgets': typeof ProcurementBudgetsRoute
   '/procurement/cs': typeof ProcurementCsRoute
   '/procurement/emergency': typeof ProcurementEmergencyRoute
   '/procurement/grns': typeof ProcurementGrnsRoute
   '/procurement/invoices': typeof ProcurementInvoicesRoute
   '/procurement/orders': typeof ProcurementOrdersRoute
+  '/procurement/performance': typeof ProcurementPerformanceRoute
   '/procurement/raise-pr': typeof ProcurementRaisePrRoute
+  '/procurement/reports': typeof ProcurementReportsRoute
   '/procurement/rfqs': typeof ProcurementRfqsRoute
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
@@ -430,6 +466,7 @@ export interface FileRouteTypes {
     | '/request-quotation'
     | '/user-dashboard'
     | '/users'
+    | '/vendor-terms'
     | '/admin/tickets'
     | '/inventory/$id'
     | '/librarian/books'
@@ -438,13 +475,16 @@ export interface FileRouteTypes {
     | '/librarian/return'
     | '/principal/approvals'
     | '/procurement/approvals'
+    | '/procurement/audit-logs'
     | '/procurement/budgets'
     | '/procurement/cs'
     | '/procurement/emergency'
     | '/procurement/grns'
     | '/procurement/invoices'
     | '/procurement/orders'
+    | '/procurement/performance'
     | '/procurement/raise-pr'
+    | '/procurement/reports'
     | '/procurement/rfqs'
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
@@ -476,6 +516,7 @@ export interface FileRouteTypes {
     | '/request-quotation'
     | '/user-dashboard'
     | '/users'
+    | '/vendor-terms'
     | '/admin/tickets'
     | '/inventory/$id'
     | '/librarian/books'
@@ -484,13 +525,16 @@ export interface FileRouteTypes {
     | '/librarian/return'
     | '/principal/approvals'
     | '/procurement/approvals'
+    | '/procurement/audit-logs'
     | '/procurement/budgets'
     | '/procurement/cs'
     | '/procurement/emergency'
     | '/procurement/grns'
     | '/procurement/invoices'
     | '/procurement/orders'
+    | '/procurement/performance'
     | '/procurement/raise-pr'
+    | '/procurement/reports'
     | '/procurement/rfqs'
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
@@ -522,6 +566,7 @@ export interface FileRouteTypes {
     | '/request-quotation'
     | '/user-dashboard'
     | '/users'
+    | '/vendor-terms'
     | '/admin/tickets'
     | '/inventory/$id'
     | '/librarian/books'
@@ -530,13 +575,16 @@ export interface FileRouteTypes {
     | '/librarian/return'
     | '/principal/approvals'
     | '/procurement/approvals'
+    | '/procurement/audit-logs'
     | '/procurement/budgets'
     | '/procurement/cs'
     | '/procurement/emergency'
     | '/procurement/grns'
     | '/procurement/invoices'
     | '/procurement/orders'
+    | '/procurement/performance'
     | '/procurement/raise-pr'
+    | '/procurement/reports'
     | '/procurement/rfqs'
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
@@ -569,6 +617,7 @@ export interface RootRouteChildren {
   RequestQuotationRoute: typeof RequestQuotationRoute
   UserDashboardRoute: typeof UserDashboardRoute
   UsersRoute: typeof UsersRoute
+  VendorTermsRoute: typeof VendorTermsRoute
   AdminTicketsRoute: typeof AdminTicketsRoute
   InventoryIdRoute: typeof InventoryIdRouteWithChildren
   LibrarianBooksRoute: typeof LibrarianBooksRoute
@@ -577,13 +626,16 @@ export interface RootRouteChildren {
   LibrarianReturnRoute: typeof LibrarianReturnRoute
   PrincipalApprovalsRoute: typeof PrincipalApprovalsRoute
   ProcurementApprovalsRoute: typeof ProcurementApprovalsRoute
+  ProcurementAuditLogsRoute: typeof ProcurementAuditLogsRoute
   ProcurementBudgetsRoute: typeof ProcurementBudgetsRoute
   ProcurementCsRoute: typeof ProcurementCsRoute
   ProcurementEmergencyRoute: typeof ProcurementEmergencyRoute
   ProcurementGrnsRoute: typeof ProcurementGrnsRoute
   ProcurementInvoicesRoute: typeof ProcurementInvoicesRoute
   ProcurementOrdersRoute: typeof ProcurementOrdersRoute
+  ProcurementPerformanceRoute: typeof ProcurementPerformanceRoute
   ProcurementRaisePrRoute: typeof ProcurementRaisePrRoute
+  ProcurementReportsRoute: typeof ProcurementReportsRoute
   ProcurementRfqsRoute: typeof ProcurementRfqsRoute
   ProcurementVendorRatingsRoute: typeof ProcurementVendorRatingsRoute
   ProcurementVendorsRoute: typeof ProcurementVendorsRoute
@@ -688,6 +740,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/vendor-terms': {
+      id: '/vendor-terms'
+      path: '/vendor-terms'
+      fullPath: '/vendor-terms'
+      preLoaderRoute: typeof VendorTermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/admin/tickets': {
       id: '/admin/tickets'
       path: '/admin/tickets'
@@ -779,6 +838,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProcurementApprovalsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/procurement/audit-logs': {
+      id: '/procurement/audit-logs'
+      path: '/procurement/audit-logs'
+      fullPath: '/procurement/audit-logs'
+      preLoaderRoute: typeof ProcurementAuditLogsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/procurement/budgets': {
       id: '/procurement/budgets'
       path: '/procurement/budgets'
@@ -821,11 +887,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProcurementOrdersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/procurement/performance': {
+      id: '/procurement/performance'
+      path: '/procurement/performance'
+      fullPath: '/procurement/performance'
+      preLoaderRoute: typeof ProcurementPerformanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/procurement/raise-pr': {
       id: '/procurement/raise-pr'
       path: '/procurement/raise-pr'
       fullPath: '/procurement/raise-pr'
       preLoaderRoute: typeof ProcurementRaisePrRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/procurement/reports': {
+      id: '/procurement/reports'
+      path: '/procurement/reports'
+      fullPath: '/procurement/reports'
+      preLoaderRoute: typeof ProcurementReportsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/procurement/rfqs': {
@@ -940,6 +1020,7 @@ const rootRouteChildren: RootRouteChildren = {
   RequestQuotationRoute: RequestQuotationRoute,
   UserDashboardRoute: UserDashboardRoute,
   UsersRoute: UsersRoute,
+  VendorTermsRoute: VendorTermsRoute,
   AdminTicketsRoute: AdminTicketsRoute,
   InventoryIdRoute: InventoryIdRouteWithChildren,
   LibrarianBooksRoute: LibrarianBooksRoute,
@@ -948,13 +1029,16 @@ const rootRouteChildren: RootRouteChildren = {
   LibrarianReturnRoute: LibrarianReturnRoute,
   PrincipalApprovalsRoute: PrincipalApprovalsRoute,
   ProcurementApprovalsRoute: ProcurementApprovalsRoute,
+  ProcurementAuditLogsRoute: ProcurementAuditLogsRoute,
   ProcurementBudgetsRoute: ProcurementBudgetsRoute,
   ProcurementCsRoute: ProcurementCsRoute,
   ProcurementEmergencyRoute: ProcurementEmergencyRoute,
   ProcurementGrnsRoute: ProcurementGrnsRoute,
   ProcurementInvoicesRoute: ProcurementInvoicesRoute,
   ProcurementOrdersRoute: ProcurementOrdersRoute,
+  ProcurementPerformanceRoute: ProcurementPerformanceRoute,
   ProcurementRaisePrRoute: ProcurementRaisePrRoute,
+  ProcurementReportsRoute: ProcurementReportsRoute,
   ProcurementRfqsRoute: ProcurementRfqsRoute,
   ProcurementVendorRatingsRoute: ProcurementVendorRatingsRoute,
   ProcurementVendorsRoute: ProcurementVendorsRoute,

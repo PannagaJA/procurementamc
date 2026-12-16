@@ -4,6 +4,7 @@ import { useAuth } from "@/lib/auth";
 import { procurementAccess } from "@/lib/procurementAccess";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   ShieldCheck,
   FileSpreadsheet,
@@ -301,6 +302,96 @@ export default function ProcurementHub() {
                   className="w-full gap-1.5 text-xs h-8.5 px-3 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold transition-all duration-200"
                 >
                   <span className="truncate">Performance Ratings</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+          {access.userPerformance && (
+            <Card className="hover:shadow-md transition-shadow flex flex-col justify-between h-full">
+              <CardHeader className="p-4 pb-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-medium whitespace-nowrap">
+                    SLA &amp; Tracking
+                  </Badge>
+                </div>
+                <CardTitle className="text-base font-bold leading-snug">
+                  User Performance &amp; SLA
+                </CardTitle>
+                <CardDescription className="text-xs leading-relaxed">
+                  Track approval volume, working-day turnaround, and overdue queues by role.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 pt-0 space-y-3">
+                <Button
+                  size="sm"
+                  onClick={() => navigate({ to: "/procurement/performance" })}
+                  className="w-full gap-1.5 text-xs h-8.5 px-3 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold transition-all duration-200"
+                >
+                  <span className="truncate">View Performance Matrix</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+          {access.reports && (
+            <Card className="hover:shadow-md transition-shadow flex flex-col justify-between h-full">
+              <CardHeader className="p-4 pb-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-medium whitespace-nowrap">
+                    Multi-Sheet .xlsx
+                  </Badge>
+                </div>
+                <CardTitle className="text-base font-bold leading-snug">
+                  Reports &amp; Excel Export
+                </CardTitle>
+                <CardDescription className="text-xs leading-relaxed">
+                  Filter PRs, RFQs, CS, POs, GRNs, Invoices &amp; Emergency spend by FY or dates and export to Excel.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 pt-0 space-y-3">
+                <Button
+                  size="sm"
+                  onClick={() => navigate({ to: "/procurement/reports" })}
+                  className="w-full gap-1.5 text-xs h-8.5 px-3 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold transition-all duration-200"
+                >
+                  <span className="truncate">Open Reports &amp; Export</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+          {access.auditLogs && (
+            <Card className="hover:shadow-md transition-shadow flex flex-col justify-between h-full">
+              <CardHeader className="p-4 pb-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-medium whitespace-nowrap">
+                    Admin &amp; EVP
+                  </Badge>
+                </div>
+                <CardTitle className="text-base font-bold leading-snug">
+                  System Audit Logs
+                </CardTitle>
+                <CardDescription className="text-xs leading-relaxed">
+                  Full chronological trail of who approved, rejected, issued, or paid across all modules.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 pt-0 space-y-3">
+                <Button
+                  size="sm"
+                  onClick={() => navigate({ to: "/procurement/audit-logs" })}
+                  className="w-full gap-1.5 text-xs h-8.5 px-3 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold transition-all duration-200"
+                >
+                  <span className="truncate">View Audit Logs</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </Button>
               </CardContent>

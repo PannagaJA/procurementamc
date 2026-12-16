@@ -97,6 +97,8 @@ export function ApprovalNotificationBell() {
         return <ScrollText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
       case "amendment":
         return <FileEdit className="w-4 h-4 text-orange-600 dark:text-orange-400" />;
+      case "vendor":
+        return <FileText className="w-4 h-4 text-teal-600 dark:text-teal-400" />;
       default:
         return <ShieldAlert className="w-4 h-4 text-slate-600" />;
     }
@@ -283,6 +285,19 @@ export function ApprovalNotificationBell() {
                 )}
               >
                 Amendments ({counts.amendments})
+              </button>
+            )}
+            {(counts.vendors ?? 0) > 0 && (
+              <button
+                onClick={() => setFilterType("vendor")}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg font-medium transition-colors shrink-0",
+                  filterType === "vendor"
+                    ? "bg-teal-600 text-white"
+                    : "bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 hover:bg-teal-100",
+                )}
+              >
+                Vendors ({counts.vendors})
               </button>
             )}
           </div>

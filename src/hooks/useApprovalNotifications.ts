@@ -19,7 +19,7 @@ export const APPROVAL_ROLES = [
 
 export type PendingApprovalNotification = {
   id: string;
-  type: "pr" | "po" | "cs" | "invoice" | "amendment" | "emergency" | "rateContract";
+  type: "pr" | "po" | "cs" | "invoice" | "amendment" | "emergency" | "rateContract" | "vendor";
   title: string;
   subtitle: string;
   badgeText: string;
@@ -217,6 +217,20 @@ export function useApprovalNotifications() {
       });
     });
 
+    // 7b. Vendor Empanelment (EVP / Admin)
+    (data.vendors ?? []).forEach((v: any) => {
+      list.push({
+        id: `vendor-${v.id}`,
+        type: "vendor",
+        title: v.name || "Vendor Application",
+        subtitle: `GST: ${v.gst_number || "N/A"} • Empanelment Review`,
+        badgeText: "VENDOR",
+        createdAt: v.created_at,
+        tab: "vendors",
+        raw: v,
+      });
+    });
+
     // Sort newest first
     list.sort((a, b) => {
       const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -235,6 +249,7 @@ export function useApprovalNotifications() {
     invoices: 0,
     emergency: 0,
     rateContracts: 0,
+    vendors: 0,
     total: 0,
   };
 
