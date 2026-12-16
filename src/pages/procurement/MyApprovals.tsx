@@ -804,7 +804,7 @@ export default function MyApprovals() {
                       </div>
                     </CardHeader>
                     <CardContent className="p-4 pt-2 text-xs space-y-1">
-                      <p className="text-slate-600 dark:text-slate-300">
+                      <p className="text-slate-600 dark:text-slate-300 whitespace-pre-line">
                         <span className="font-medium">Scope: </span>
                         {po.scope_of_supply}
                       </p>

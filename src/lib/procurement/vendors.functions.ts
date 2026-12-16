@@ -43,31 +43,76 @@ export const applyEmpanelment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: VendorApplicationInput) => input)
   .handler(async ({ data, context }) => {
-    if (!data.name?.trim()) return { ok: false as const, error: "Vendor name is required." };
-    const phoneErr = vendorPhoneError(data.phone || (data.bank_details as any)?.phone);
-    if (phoneErr) return { ok: false as const, error: phoneErr };
     const { isReadOnlyUser } = await import("@/lib/roleAliases");
     if (isReadOnlyUser((await rolesOf(context)).held))
       return { ok: false as const, error: "Your role has read-only access." };
 
+    const name = (data.name ?? "").trim();
+    const contactPerson = String(
+      data.contact_person || (data.bank_details as any)?.contact_person || "",
+    ).trim();
+    const email = String(data.email || (data.bank_details as any)?.email || "").trim();
+    const phone = String(data.phone || (data.bank_details as any)?.phone || "").trim();
+    const address = String(data.registered_address ?? "").trim();
+    const gst = String(data.gst_number ?? "").trim().toUpperCase();
+    const pan = String(data.pan_number ?? "").trim().toUpperCase();
+    const bankName = String((data.bank_details as any)?.bank_name ?? "").trim();
+    const accountNo = String((data.bank_details as any)?.account_no ?? "").trim();
+    const ifsc = String((data.bank_details as any)?.ifsc ?? "").trim().toUpperCase();
+
+    if (!name) return { ok: false as const, error: "Vendor legal name is required." };
+    if (!contactPerson) return { ok: false as const, error: "Contact person name is required." };
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return { ok: false as const, error: "A valid email address is required." };
+    const phoneErr = vendorPhoneError(phone);
+    if (phoneErr) return { ok: false as const, error: phoneErr };
+    if (!address) return { ok: false as const, error: "Registered address is required." };
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gst))
+      return { ok: false as const, error: "Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5)." };
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan))
+      return { ok: false as const, error: "Enter a valid 10-character PAN number (e.g. ABCDE1234F)." };
+    if (!bankName) return { ok: false as const, error: "Bank name is required." };
+    if (!accountNo || !/^[0-9]{6,20}$/.test(accountNo))
+      return { ok: false as const, error: "Enter a valid bank account number (6–20 digits)." };
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc))
+      return { ok: false as const, error: "Enter a valid 11-character Bank IFSC code (e.g. HDFC0001234)." };
+
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    // Enforce unique PAN number (2 vendors may share the same GSTIN, but PAN must be unique)
+    const { data: existingPan } = await supabaseAdmin
+      .from("vendors")
+      .select("id, name")
+      .ilike("pan_number", pan)
+      .limit(1)
+      .maybeSingle();
+
+    if (existingPan) {
+      return {
+        ok: false as const,
+        error: `Vendor with this PAN number (${pan}) already exists (${existingPan.name}).`,
+      };
+    }
 
     // Consolidate bank details, contact person, email, phone, and categories into JSON
     const mergedDetails = {
       ...(data.bank_details ?? {}),
-      email: data.email || (data.bank_details as any)?.email || null,
-      phone: data.phone || (data.bank_details as any)?.phone || null,
-      contact_person: data.contact_person || (data.bank_details as any)?.contact_person || null,
+      bank_name: bankName,
+      account_no: accountNo,
+      ifsc,
+      email,
+      phone,
+      contact_person: contactPerson,
       categories: data.categories || (data.bank_details as any)?.categories || [],
     };
 
     const { data: vendor, error } = await supabaseAdmin
       .from("vendors")
       .insert({
-        name: data.name.trim(),
-        registered_address: data.registered_address,
-        gst_number: data.gst_number,
-        pan_number: data.pan_number,
+        name,
+        registered_address: address,
+        gst_number: gst,
+        pan_number: pan,
         bank_details_json: mergedDetails,
         status: "applied",
         created_by: context.userId,
@@ -280,6 +325,42 @@ export const blacklistVendor = createServerFn({ method: "POST" })
       reason: data.reason,
       blacklisted_by: context.userId,
     });
+    return { ok: true as const };
+  });
+
+export const reinstateVendor = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    (input: { vendor_id: string; status: "empanelled" | "under_review" }) => input,
+  )
+  .handler(async ({ data, context }) => {
+    const { held } = await rolesOf(context);
+    const d = deny(held, ["evp"], "reinstate a debarred vendor");
+    if (d) return d;
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const today = new Date();
+    const expiry = new Date(today);
+    expiry.setFullYear(expiry.getFullYear() + 1);
+
+    const patch =
+      data.status === "empanelled"
+        ? {
+            status: "empanelled",
+            empanelled_on: today.toISOString().slice(0, 10),
+            empanelment_expiry: expiry.toISOString().slice(0, 10),
+            updated_at: today.toISOString(),
+          }
+        : {
+            status: "under_review",
+            updated_at: today.toISOString(),
+          };
+
+    const { error } = await supabaseAdmin
+      .from("vendors")
+      .update(patch)
+      .eq("id", data.vendor_id);
+    if (error) return { ok: false as const, error: error.message };
     return { ok: true as const };
   });
 

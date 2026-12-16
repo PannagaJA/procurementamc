@@ -20,6 +20,13 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const queryDb = (supabaseAdmin || db) as any;
 
+    const isFinanceOrProcOfficer =
+      isAdmin ||
+      held.includes("finance") ||
+      held.includes("director_admin_finance") ||
+      held.includes("procurement_officer");
+    const isEvpOrAdmin = isAdmin || held.includes("evp");
+
     // 1. Pending Purchase Requisitions
     let prQuery = queryDb
       .from("purchase_requisitions")
@@ -39,7 +46,135 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       if (held.includes("procurement_officer")) queryRoles.add("principal");
       prQuery = prQuery.in("current_approver_role", Array.from(queryRoles));
     }
-    const { data: prsRaw, error: prErr } = await prQuery;
+
+    // 2. Pending Comparative Statements
+    let csQuery = queryDb
+      .from("comparative_statements")
+      .select(
+        `
+        *,
+        rfqs (
+          id, rfq_number, required_min_quotations, notes,
+          purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name))
+        ),
+        vendors (id, name, gst_number),
+        cs_line_scores (id, vendor_id, quoted_total, price_score, technical_score, total_score, rank, vendors(id, name))
+      `,
+      )
+      .eq("status", "submitted")
+      .order("created_at", { ascending: false });
+
+    if (!isAdmin) {
+      csQuery = csQuery.in("current_approver_role", held);
+    }
+
+    // 3. Pending Purchase Orders
+    let poQuery = queryDb
+      .from("purchase_orders")
+      .select(
+        `
+        *,
+        purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name)),
+        comparative_statements (id, cs_number, status, rfqs(id, rfq_number, required_min_quotations, notes)),
+        vendors (id, name, gst_number)
+      `,
+      )
+      .eq("status", "pending_approval")
+      .order("created_at", { ascending: false });
+
+    if (!isAdmin) {
+      poQuery = poQuery.in("current_approver_role", held);
+    }
+
+    // 4. Pending PO Amendments
+    let amQuery = queryDb
+      .from("po_amendments")
+      .select(
+        `
+        *,
+        purchase_orders (
+          id, po_number, total_value, vendor_id,
+          vendors (id, name),
+          purchase_requisitions (id, pr_number, category)
+        )
+      `,
+      )
+      .eq("status", "pending")
+      .order("created_at", { ascending: false });
+
+    if (!isAdmin) {
+      amQuery = amQuery.in("new_approver_role", held);
+    }
+
+    // 5. Pending Invoices (Matched & awaiting approval by Finance / Procurement Officer)
+    const invQuery = db
+      .from("invoices")
+      .select(
+        `
+        *,
+        purchase_orders (id, po_number, total_value, vendor_id),
+        vendors (id, name, gst_number),
+        grns (id, grn_number, accepted_value, status)
+      `,
+      )
+      .eq("match_status", "matched")
+      .order("created_at", { ascending: false });
+
+    // 6. Pending Emergency Procurements (Awaiting EVP approval)
+    const epQuery = db
+      .from("emergency_procurements")
+      .select(
+        `
+        *,
+        departments (id, name),
+        vendors (id, name)
+      `,
+      )
+      .eq("evp_approval_status", "pending")
+      .order("created_at", { ascending: false });
+
+    const [
+      { data: prsRaw },
+      { data: cssRaw },
+      { data: posRaw },
+      { data: amendmentsRaw },
+      { data: matchedInvoices },
+      { data: deviations },
+      { data: emergencyProcurements },
+      { data: rcRaw },
+      { data: vData },
+    ] = await Promise.all([
+      prQuery,
+      csQuery,
+      poQuery,
+      amQuery,
+      isFinanceOrProcOfficer ? invQuery : Promise.resolve({ data: [] }),
+      isEvpOrAdmin
+        ? queryDb
+            .from("invoices")
+            .select(
+              `*, purchase_orders (id, po_number, total_value, vendor_id), vendors (id, name, gst_number)`,
+            )
+            .eq("deviation_status", "requested")
+            .neq("deviation_requested_by", context.userId)
+            .order("updated_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
+      isEvpOrAdmin ? epQuery : Promise.resolve({ data: [] }),
+      isEvpOrAdmin
+        ? queryDb
+            .from("rate_contracts")
+            .select("*, vendors (id, name), rfqs (id, rfq_number, rate_items_json)")
+            .eq("status", "pending_approval")
+            .order("created_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
+      isEvpOrAdmin
+        ? queryDb
+            .from("vendors")
+            .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
+            .eq("status", "under_review")
+            .order("created_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
+    ]);
 
     // Filter by department for HODs: Requisitions routed to 'hod' must only be visible
     // to the HOD of that specific department (or admin).
@@ -66,47 +201,8 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
           })
     ).filter((p: any) => p.requested_by !== context.userId);
 
-    // 2. Pending Comparative Statements
-    let csQuery = queryDb
-      .from("comparative_statements")
-      .select(
-        `
-        *,
-        rfqs (
-          id, rfq_number, required_min_quotations, notes,
-          purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name))
-        ),
-        vendors (id, name, gst_number),
-        cs_line_scores (id, vendor_id, quoted_total, price_score, technical_score, total_score, rank, vendors(id, name))
-      `,
-      )
-      .eq("status", "submitted")
-      .order("created_at", { ascending: false });
-
-    if (!isAdmin) {
-      csQuery = csQuery.in("current_approver_role", held);
-    }
-    const { data: cssRaw, error: csErr } = await csQuery;
     const css = (cssRaw ?? []).filter((c: any) => c.prepared_by !== context.userId);
 
-    // 3. Pending Purchase Orders
-    let poQuery = queryDb
-      .from("purchase_orders")
-      .select(
-        `
-        *,
-        purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name)),
-        comparative_statements (id, cs_number, status, rfqs(id, rfq_number, required_min_quotations, notes)),
-        vendors (id, name, gst_number)
-      `,
-      )
-      .eq("status", "pending_approval")
-      .order("created_at", { ascending: false });
-
-    if (!isAdmin) {
-      poQuery = poQuery.in("current_approver_role", held);
-    }
-    const { data: posRaw, error: poErr } = await poQuery;
     const pos = (
       isAdmin
         ? (posRaw ?? [])
@@ -116,96 +212,15 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
                 p.department_id ||
                 p.purchase_requisitions?.departments?.id ||
                 p.purchase_requisitions?.department_id;
-              // If the HOD has specific department(s) configured, filter by it.
-              // If hodDeptIds has items, match against them; if user holds HOD and no department restriction is set, allow viewing.
               return Boolean(deptId && hodDeptIds.has(deptId));
             }
             return true;
           })
     ).filter((p: any) => p.created_by !== context.userId);
 
-    // 4. Pending PO Amendments
-    let amQuery = queryDb
-      .from("po_amendments")
-      .select(
-        `
-        *,
-        purchase_orders (
-          id, po_number, total_value, vendor_id,
-          vendors (id, name),
-          purchase_requisitions (id, pr_number, category)
-        )
-      `,
-      )
-      .eq("status", "pending")
-      .order("created_at", { ascending: false });
-
-    if (!isAdmin) {
-      amQuery = amQuery.in("new_approver_role", held);
-    }
-    const { data: amendmentsRaw, error: amErr } = await amQuery;
     const amendments = (amendmentsRaw ?? []).filter((a: any) => a.created_by !== context.userId);
-
-    // 5. Pending Invoices (Matched & awaiting approval by Finance / Procurement Officer)
-    const invQuery = db
-      .from("invoices")
-      .select(
-        `
-        *,
-        purchase_orders (id, po_number, total_value, vendor_id),
-        vendors (id, name, gst_number),
-        grns (id, grn_number, accepted_value, status)
-      `,
-      )
-      .eq("match_status", "matched")
-      .order("created_at", { ascending: false });
-
-    const isFinanceOrProcOfficer =
-      isAdmin ||
-      held.includes("finance") ||
-      held.includes("director_admin_finance") ||
-      held.includes("procurement_officer");
-    const { data: matchedInvoices } = isFinanceOrProcOfficer ? await invQuery : { data: [] };
-
-    // 5b. Invoice deviations awaiting the EVP (failed match, small gap). Not your own request.
-    const { data: deviations } =
-      isAdmin || held.includes("evp")
-        ? await queryDb
-            .from("invoices")
-            .select(
-              `*, purchase_orders (id, po_number, total_value, vendor_id), vendors (id, name, gst_number)`,
-            )
-            .eq("deviation_status", "requested")
-            .neq("deviation_requested_by", context.userId)
-            .order("updated_at", { ascending: false })
-        : { data: [] };
     const invoices = [...(matchedInvoices ?? []), ...(deviations ?? [])];
 
-    // 6. Pending Emergency Procurements (Awaiting EVP approval)
-    const epQuery = db
-      .from("emergency_procurements")
-      .select(
-        `
-        *,
-        departments (id, name),
-        vendors (id, name)
-      `,
-      )
-      .eq("evp_approval_status", "pending")
-      .order("created_at", { ascending: false });
-
-    const isEvpOrAdmin = isAdmin || held.includes("evp");
-    const { data: emergencyProcurements } = isEvpOrAdmin ? await epQuery : { data: [] };
-
-    // 7. Rate contracts awaiting the EVP (SOP Section VI), with the quotes behind them.
-    //    Not your own; contracts registered before the quotation rule have no RFQ.
-    const { data: rcRaw } = isEvpOrAdmin
-      ? await queryDb
-          .from("rate_contracts")
-          .select("*, vendors (id, name), rfqs (id, rfq_number, rate_items_json)")
-          .eq("status", "pending_approval")
-          .order("created_at", { ascending: false })
-      : { data: [] };
     const pendingRcs = (rcRaw ?? []).filter((rc: any) => rc.created_by !== context.userId);
     const rcRfqIds = pendingRcs.map((rc: any) => rc.rfq_id).filter(Boolean);
     const { data: rcQuotes } = rcRfqIds.length
@@ -227,15 +242,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       };
     });
 
-    let reviewVendors: any[] = [];
-    if (isAdmin || held.includes("evp")) {
-      const { data: vData } = await queryDb
-        .from("vendors")
-        .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
-        .eq("status", "under_review")
-        .order("created_at", { ascending: false });
-      reviewVendors = vData ?? [];
-    }
+    const reviewVendors: any[] = vData ?? [];
 
     const prCount = (prs ?? []).length;
     const csCount = (css ?? []).length;

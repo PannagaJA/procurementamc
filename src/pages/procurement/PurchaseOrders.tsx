@@ -8,6 +8,8 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildPoSteps } from "@/lib/procurement/lifecycleProgress";
 import {
   Dialog,
   DialogContent,
@@ -141,6 +143,7 @@ export default function PurchaseOrders() {
   // PR id -> RFQ number for requisitions already out for quotes
   const [openRfqByPr, setOpenRfqByPr] = useState<Record<string, string>>({});
   const [scopeOfSupply, setScopeOfSupply] = useState("");
+  const [poJustification, setPoJustification] = useState("");
   const [price, setPrice] = useState<number | "">(0);
   const [taxes, setTaxes] = useState<number | "">(0);
   const [deliveryTimeline, setDeliveryTimeline] = useState("30 days");
@@ -451,6 +454,7 @@ export default function PurchaseOrders() {
           payment_terms: paymentTerms,
           stores_confirmed: poType === "direct_purchase" ? storesConfirmed : undefined,
           quotes_note: poType === "direct_purchase" ? quotesNote : undefined,
+          justification: poJustification.trim() || null,
         },
       });
 
@@ -474,6 +478,7 @@ export default function PurchaseOrders() {
             ? `PO ${res.po.po_number} is approved on the requisition's authority and ready to issue.`
             : `PO ${res.po.po_number} routed to ${res.routing?.role?.toUpperCase()} for approval.`,
       });
+      setPoJustification("");
       setCreateOpen(false);
       loadData();
     } catch (e: any) {
@@ -1029,6 +1034,7 @@ export default function PurchaseOrders() {
                         </CardHeader>
 
                         <CardContent className="p-4 sm:p-6 space-y-4">
+                          <ProcurementTimeline steps={buildPoSteps(po)} compact />
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 dark:bg-slate-900/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800">
                             <div>
                               <span className="text-slate-400 block font-medium">Base Price:</span>
@@ -1550,6 +1556,16 @@ export default function PurchaseOrders() {
                         onChange={(e) => setPaymentTerms(e.target.value)}
                       />
                     </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>Justification / Procurement Notes (Optional)</Label>
+                    <Textarea
+                      value={poJustification}
+                      onChange={(e) => setPoJustification(e.target.value)}
+                      placeholder="Optional business justification, urgency context, or special terms for EVP & Audit visibility..."
+                      rows={2}
+                    />
                   </div>
 
                   {recentPoForVendor && (

@@ -34,6 +34,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildPrLifecycleSteps } from "@/lib/procurement/lifecycleProgress";
+import { getPrLifecycle } from "@/lib/procurement/lifecycle.functions";
 import {
   Plus,
   Trash2,
@@ -123,7 +126,40 @@ export default function RaiseRequisition() {
     },
   ]);
 
-  const { departmentId: userDeptId } = useAuth();
+  const { departmentId: userDeptId, userId } = useAuth();
+  const [myPrs, setMyPrs] = useState<any[]>([]);
+  const [trackOpen, setTrackOpen] = useState(false);
+  const [trackLoading, setTrackLoading] = useState(false);
+  const [trackData, setTrackData] = useState<{ pr: any; linked?: any } | null>(null);
+
+  const loadMyPrs = async (uid: string | null | undefined) => {
+    if (!uid) return;
+    const { data } = await supabase
+      .from("purchase_requisitions")
+      .select("id, pr_number, category, scope, estimated_value, status, current_approver_role, created_at, updated_at")
+      .eq("requested_by", uid)
+      .order("created_at", { ascending: false })
+      .limit(15);
+    setMyPrs(data || []);
+  };
+
+  useEffect(() => {
+    loadMyPrs(userId);
+  }, [userId, createdResult]);
+
+  const handleTrackProgress = async (pr: any) => {
+    setTrackData({ pr });
+    setTrackOpen(true);
+    setTrackLoading(true);
+    try {
+      const res = await (getPrLifecycle as any)({ data: { pr_id: pr.id } });
+      if (res?.ok) {
+        setTrackData({ pr: res.pr, linked: res.linked });
+      }
+    } finally {
+      setTrackLoading(false);
+    }
+  };
 
   // Load initial data (departments, matrix rules)
   useEffect(() => {
@@ -1482,6 +1518,77 @@ export default function RaiseRequisition() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        {/* My Submitted Requisitions & Live Progress */}
+        {myPrs.length > 0 && (
+          <Card className="shadow-sm border-slate-200 dark:border-slate-800">
+            <CardHeader>
+              <CardTitle className="text-lg">My Submitted Requisitions &amp; Progress</CardTitle>
+              <CardDescription>
+                Live approval status for requisitions you raised. Click Track Progress for the full end-to-end lifecycle.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {myPrs.map((pr) => (
+                <div
+                  key={pr.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 bg-white dark:bg-slate-950"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-sm">{pr.pr_number}</span>
+                        <Badge variant="outline" className="text-xs">
+                          {pr.status}
+                        </Badge>
+                        <span className="text-xs text-slate-500">
+                          ₹{Number(pr.estimated_value || 0).toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                        {pr.scope || pr.category} • {pr.created_at?.slice(0, 10)}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleTrackProgress(pr)}
+                      className="text-xs h-8 self-start sm:self-auto"
+                    >
+                      Track Full Progress
+                    </Button>
+                  </div>
+                  <ProcurementTimeline steps={buildPrLifecycleSteps(pr).slice(0, 3)} compact />
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Full 7-Stage Progress Modal */}
+        <Dialog open={trackOpen} onOpenChange={setTrackOpen}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                Requisition Progress — {trackData?.pr?.pr_number || ""}
+              </DialogTitle>
+              <DialogDescription>
+                End-to-end procurement lifecycle from PR submission to payment settlement.
+              </DialogDescription>
+            </DialogHeader>
+            {trackLoading ? (
+              <div className="py-8 text-center text-sm text-slate-500">
+                Loading full lifecycle...
+              </div>
+            ) : trackData ? (
+              <div className="py-2">
+                <ProcurementTimeline
+                  steps={buildPrLifecycleSteps(trackData.pr, trackData.linked)}
+                />
+              </div>
+            ) : null}
+          </DialogContent>
+        </Dialog>
       </div>
     </Layout>
   );

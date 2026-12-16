@@ -64,6 +64,8 @@ import {
   extractSpecialCaseJustification,
   isSpecialCaseRfq,
 } from "@/lib/procurement/specialCase";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildRfqSteps } from "@/lib/procurement/lifecycleProgress";
 import { NewRateRfqDialog, RateQuotesDialog } from "@/components/procurement/RateContractRfq";
 import { rateCategoryLabel } from "@/lib/procurement/rateContracts";
 import {
@@ -828,6 +830,8 @@ export default function RfqManagement() {
                               </span>
                             </div>
                           </div>
+
+                          <ProcurementTimeline steps={buildRfqSteps(rfq)} compact />
 
                           {/* Vendor responses preview */}
                           {rfq.rfq_vendors && rfq.rfq_vendors.length > 0 && (

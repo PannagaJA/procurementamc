@@ -5,6 +5,7 @@ import Layout from "@/components/Layout";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -52,6 +53,7 @@ import {
   rejectEmpanelment,
   listVendorsForReview,
   blacklistVendor,
+  reinstateVendor,
   updateVendorContact,
   getVendorHistory,
 } from "@/lib/procurement/vendors.functions";
@@ -76,6 +78,8 @@ export default function VendorManagement() {
   const [viewDetailsVendor, setViewDetailsVendor] = useState<any | null>(null);
   const [debarVendorId, setDebarVendorId] = useState<string | null>(null);
   const [debarReason, setDebarReason] = useState("");
+  const [reinstateTarget, setReinstateTarget] = useState<any | null>(null);
+  const [reinstateLoading, setReinstateLoading] = useState(false);
 
   // Edit Contact State (Admin / EVP)
   const [editingVendor, setEditingVendor] = useState<any | null>(null);
@@ -83,6 +87,7 @@ export default function VendorManagement() {
   const [editEmail, setEditEmail] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [isUpdatingContact, setIsUpdatingContact] = useState(false);
+  const [confirmContactOpen, setConfirmContactOpen] = useState(false);
 
   // Apply Form State
   const [name, setName] = useState("");
@@ -204,18 +209,31 @@ export default function VendorManagement() {
       });
       return;
     }
-    if (!gstNumber.trim() || gstNumber.trim().length < 15) {
+    const cleanGst = gstNumber.trim().toUpperCase();
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGst)) {
       toast({
         title: "Validation Error",
-        description: "A valid 15-character GSTIN is required.",
+        description: "A valid 15-character GSTIN is required (e.g. 29ABCDE1234F1Z5).",
         variant: "destructive",
       });
       return;
     }
-    if (!panNumber.trim() || panNumber.trim().length < 10) {
+    const cleanPan = panNumber.trim().toUpperCase();
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
       toast({
         title: "Validation Error",
-        description: "A valid 10-character PAN number is required.",
+        description: "A valid 10-character PAN number is required (e.g. ABCDE1234F).",
+        variant: "destructive",
+      });
+      return;
+    }
+    const duplicatePan = vendors.find(
+      (v) => String(v.pan_number || "").trim().toUpperCase() === cleanPan,
+    );
+    if (duplicatePan) {
+      toast({
+        title: "Duplicate PAN Number",
+        description: `Vendor with this PAN (${cleanPan}) already exists (${duplicatePan.name}).`,
         variant: "destructive",
       });
       return;
@@ -228,18 +246,18 @@ export default function VendorManagement() {
       });
       return;
     }
-    if (!accountNo.trim()) {
+    if (!/^[0-9]{6,20}$/.test(accountNo.trim())) {
       toast({
         title: "Validation Error",
-        description: "Bank Account Number is required.",
+        description: "A valid Bank Account Number (6–20 digits) is required.",
         variant: "destructive",
       });
       return;
     }
-    if (!ifsc.trim() || ifsc.trim().length < 11) {
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc.trim().toUpperCase())) {
       toast({
         title: "Validation Error",
-        description: "A valid 11-character Bank IFSC code is required.",
+        description: "A valid 11-character Bank IFSC code is required (e.g. HDFC0001234).",
         variant: "destructive",
       });
       return;
@@ -477,6 +495,12 @@ export default function VendorManagement() {
       return;
     }
 
+    setConfirmContactOpen(true);
+  };
+
+  const executeSaveContact = async () => {
+    if (!editingVendor) return;
+    setConfirmContactOpen(false);
     try {
       setIsUpdatingContact(true);
       const res = await updateVendorContact({
@@ -1366,6 +1390,17 @@ export default function VendorManagement() {
                                     <Ban className="w-3.5 h-3.5 mr-1.5" /> Debar
                                   </Button>
                                 )}
+                              {(userRoles.includes("evp") || userRoles.includes("admin")) &&
+                                isDebarred && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-8 text-xs font-medium border-emerald-600 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 shadow-sm"
+                                    onClick={() => setReinstateTarget(v)}
+                                  >
+                                    <CheckCircle className="w-3.5 h-3.5 mr-1.5" /> Reinstate
+                                  </Button>
+                                )}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1929,6 +1964,50 @@ export default function VendorManagement() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmActionDialog
+        open={confirmContactOpen}
+        onOpenChange={setConfirmContactOpen}
+        title="Confirm Contact Update"
+        description={`Save updated contact details for ${editingVendor?.name || "this vendor"}?`}
+        confirmLabel="Confirm & Save"
+        loading={isUpdatingContact}
+        onConfirm={executeSaveContact}
+      />
+
+      <ConfirmActionDialog
+        open={!!reinstateTarget}
+        onOpenChange={(open) => !open && setReinstateTarget(null)}
+        title="Reinstate Debarred Vendor"
+        description={`Reinstate ${reinstateTarget?.name || "this vendor"} back to Empanelled status (1-year validity)?`}
+        confirmLabel="Confirm Reinstate"
+        loading={reinstateLoading}
+        onConfirm={async () => {
+          if (!reinstateTarget) return;
+          try {
+            setReinstateLoading(true);
+            const res = await reinstateVendor({
+              data: { vendor_id: reinstateTarget.id, status: "empanelled" },
+            });
+            if (!res?.ok) {
+              toast({
+                title: "Reinstate Failed",
+                description: (res as any)?.error || "Failed to reinstate vendor.",
+                variant: "destructive",
+              });
+              return;
+            }
+            toast({
+              title: "Vendor Reinstated",
+              description: `${reinstateTarget.name} is now empanelled.`,
+            });
+            setReinstateTarget(null);
+            await loadVendors();
+          } finally {
+            setReinstateLoading(false);
+          }
+        }}
+      />
     </Layout>
   );
 }

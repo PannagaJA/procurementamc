@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
+import { parse } from "date-fns";
 import * as XLSX from "xlsx";
 import Layout from "@/components/Layout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -394,23 +396,41 @@ export default function ProcurementReports() {
               </div>
               <div className="space-y-1.5">
                 <Label>From Date</Label>
-                <Input
-                  type="date"
+                <DatePicker
                   value={fromDate}
-                  onChange={(e) => {
+                  maxDate={toDate ? parse(toDate, "yyyy-MM-dd", new Date()) : undefined}
+                  placeholder="From date"
+                  onChange={(val) => {
+                    if (val && toDate && val > toDate) {
+                      toast({
+                        variant: "destructive",
+                        title: "Invalid date range",
+                        description: "From Date cannot be after To Date.",
+                      });
+                      return;
+                    }
                     setFy("all");
-                    setFromDate(e.target.value);
+                    setFromDate(val);
                   }}
                 />
               </div>
               <div className="space-y-1.5">
                 <Label>To Date</Label>
-                <Input
-                  type="date"
+                <DatePicker
                   value={toDate}
-                  onChange={(e) => {
+                  minDate={fromDate ? parse(fromDate, "yyyy-MM-dd", new Date()) : undefined}
+                  placeholder="To date"
+                  onChange={(val) => {
+                    if (val && fromDate && val < fromDate) {
+                      toast({
+                        variant: "destructive",
+                        title: "Invalid date range",
+                        description: "To Date cannot be before From Date.",
+                      });
+                      return;
+                    }
                     setFy("all");
-                    setToDate(e.target.value);
+                    setToDate(val);
                   }}
                 />
               </div>

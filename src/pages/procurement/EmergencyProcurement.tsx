@@ -7,6 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildEmergencySteps } from "@/lib/procurement/lifecycleProgress";
 import { Progress } from "@/components/ui/progress";
 import {
   Dialog,
@@ -108,6 +111,7 @@ export default function EmergencyProcurement() {
   const [poDelivery, setPoDelivery] = useState("");
   const [poPaymentTerms, setPoPaymentTerms] = useState("");
   const [creatingPo, setCreatingPo] = useState(false);
+  const [confirmEpPoOpen, setConfirmEpPoOpen] = useState(false);
 
   // Quarterly Audit & Anomaly Detection State
   const [auditModalOpen, setAuditModalOpen] = useState(false);
@@ -615,6 +619,7 @@ export default function EmergencyProcurement() {
                           </div>
                         </CardHeader>
                         <CardContent className="pt-4 text-sm space-y-3">
+                          <ProcurementTimeline steps={buildEmergencySteps(ep)} compact />
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg text-xs">
                             <div>
                               <span className="text-slate-500 block">Estimated Cost</span>
@@ -1065,7 +1070,7 @@ export default function EmergencyProcurement() {
                 Cancel
               </Button>
               <Button
-                onClick={handleCreatePo}
+                onClick={() => setConfirmEpPoOpen(true)}
                 disabled={
                   creatingPo ||
                   !poVendorId ||
@@ -1079,6 +1084,19 @@ export default function EmergencyProcurement() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <ConfirmActionDialog
+          open={confirmEpPoOpen}
+          onOpenChange={setConfirmEpPoOpen}
+          title="Confirm Emergency Purchase Order"
+          description={`Create an approved Emergency PO for ₹${Number(poTotal || 0).toLocaleString("en-IN")}?`}
+          confirmLabel="Confirm & Create PO"
+          loading={creatingPo}
+          onConfirm={async () => {
+            setConfirmEpPoOpen(false);
+            await handleCreatePo();
+          }}
+        />
 
         {/* Modal: Quarterly Emergency Audit Report */}
         <Dialog open={auditModalOpen} onOpenChange={setAuditModalOpen}>

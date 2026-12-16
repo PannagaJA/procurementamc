@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
+import { parse } from "date-fns";
 import * as XLSX from "xlsx";
 import Layout from "@/components/Layout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -181,8 +183,8 @@ export default function AuditLogs() {
         {/* Filters */}
         <Card>
           <CardContent className="pt-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-              <div className="space-y-1.5 lg:col-span-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+              <div className="space-y-1.5 sm:col-span-2 lg:col-span-2">
                 <Label>Search</Label>
                 <div className="relative">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
@@ -225,23 +227,43 @@ export default function AuditLogs() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">From</Label>
-                  <Input
-                    type="date"
-                    value={fromDate}
-                    onChange={(e) => setFromDate(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">To</Label>
-                  <Input
-                    type="date"
-                    value={toDate}
-                    onChange={(e) => setToDate(e.target.value)}
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <Label>From Date</Label>
+                <DatePicker
+                  value={fromDate}
+                  maxDate={toDate ? parse(toDate, "yyyy-MM-dd", new Date()) : undefined}
+                  placeholder="From date"
+                  onChange={(val) => {
+                    if (val && toDate && val > toDate) {
+                      toast({
+                        variant: "destructive",
+                        title: "Invalid date range",
+                        description: "From date cannot be after To date.",
+                      });
+                      return;
+                    }
+                    setFromDate(val);
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>To Date</Label>
+                <DatePicker
+                  value={toDate}
+                  minDate={fromDate ? parse(fromDate, "yyyy-MM-dd", new Date()) : undefined}
+                  placeholder="To date"
+                  onChange={(val) => {
+                    if (val && fromDate && val < fromDate) {
+                      toast({
+                        variant: "destructive",
+                        title: "Invalid date range",
+                        description: "To date cannot be before From date.",
+                      });
+                      return;
+                    }
+                    setToDate(val);
+                  }}
+                />
               </div>
             </div>
           </CardContent>

@@ -508,7 +508,7 @@ const InventoryList = () => {
               <Button
                 variant="outline"
                 onClick={clearFilters}
-                className="h-12 text-base font-semibold border border-slate-300 hover:bg-slate-50 transition-all duration-300 hover:scale-105 rounded-full"
+                className="h-12 text-base font-semibold border border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white transition-all duration-300 hover:scale-105 rounded-full"
               >
                 Clear
               </Button>

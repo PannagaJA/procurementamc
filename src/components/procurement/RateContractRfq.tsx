@@ -184,7 +184,12 @@ export function NewRateRfqDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>Quotation deadline</Label>
-              <DatePicker value={deadline} onChange={setDeadline} placeholder="Select deadline date" />
+              <DatePicker
+                value={deadline}
+                onChange={setDeadline}
+                minDate={new Date()}
+                placeholder="Select deadline date"
+              />
             </div>
             <div className="space-y-1.5">
               <Label>Notes for vendors</Label>
@@ -394,6 +399,8 @@ export function RateQuotesDialog({
                     <DatePicker
                       value={validTo}
                       onChange={setValidTo}
+                      minDate={validFrom ? new Date(validFrom) : undefined}
+                      maxDate={validFrom ? new Date(sixMonthsFrom(validFrom)) : undefined}
                       placeholder="End date"
                     />
                   </div>

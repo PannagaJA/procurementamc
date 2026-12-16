@@ -27,6 +27,8 @@ export type CreatePoInput = {
   stores_confirmed?: boolean;
   /** Direct purchase: optional note of any quotes obtained (quotes aren't required). */
   quotes_note?: string | null;
+  /** Optional PO-level justification / procurement notes visible to approvers and audit logs. */
+  justification?: string | null;
 };
 
 export type ApprovePoInput = {
@@ -338,6 +340,7 @@ export const createPo = createServerFn({ method: "POST" })
         data.scope_of_supply?.trim() || `Direct purchase against ${check.pr.pr_number}`,
         "Checked: not available in Central Stores.",
         data.quotes_note?.trim() ? `Quotes: ${data.quotes_note.trim()}` : null,
+        data.justification?.trim() ? `Justification: ${data.justification.trim()}` : null,
       ]
         .filter(Boolean)
         .join("\n");
@@ -452,6 +455,13 @@ export const createPo = createServerFn({ method: "POST" })
     // Map 'direct_purchase' to 'regular' so it never violates the database check constraint, while preserving direct purchase semantics.
     const dbType = data.type === "rate_contract" ? "rate_contract" : "regular";
 
+    const fullScope = [
+      data.scope_of_supply?.trim() || "",
+      data.justification?.trim() ? `Justification: ${data.justification.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: po, error: poErr } = await supabaseAdmin
       .from("purchase_orders")
@@ -462,7 +472,7 @@ export const createPo = createServerFn({ method: "POST" })
         vendor_id: data.vendor_id,
         department_id: pr?.department_id ?? null,
         type: dbType,
-        scope_of_supply: data.scope_of_supply,
+        scope_of_supply: fullScope,
         price,
         taxes,
         delivery_timeline: data.delivery_timeline ?? null,

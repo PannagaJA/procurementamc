@@ -908,7 +908,7 @@ onChange={(val) =>
               variant="outline"
               onClick={() => navigate({ to: "/inventory" })}
               disabled={loading}
-              className="flex-1 py-4 text-lg font-bold border border-slate-300 hover:bg-slate-50 transition-all duration-300 hover:scale-[1.02] rounded-full"
+              className="flex-1 py-4 text-lg font-bold border border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white transition-all duration-300 hover:scale-[1.02] rounded-full"
             >
               Cancel
             </Button>

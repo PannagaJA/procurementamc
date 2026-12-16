@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Bell,
-  RefreshCw,
   FileText,
   ShoppingCart,
   Scale,
@@ -28,7 +27,7 @@ export function ApprovalNotificationBell() {
   const [open, setOpen] = useState(false);
   const [filterType, setFilterType] = useState<string>("all");
 
-  const { hasApprovalAccess, counts, totalCount, items, isFetching, refetch, data } =
+  const { hasApprovalAccess, counts, totalCount, items, isFetching, data } =
     useApprovalNotifications();
 
   // Pop a toast when a refetch (realtime event, poll or focus) brings items not seen before.
@@ -62,19 +61,24 @@ export function ApprovalNotificationBell() {
   const filteredItems =
     filterType === "all" ? items : items.filter((item) => item.type === filterType);
 
+  useEffect(() => {
+    if (filterType !== "all" && items.length > 0 && filteredItems.length === 0) {
+      setFilterType("all");
+    }
+  }, [filterType, items.length, filteredItems.length]);
+
   const handleItemClick = (item: PendingApprovalNotification) => {
     setOpen(false);
-    // Navigate to Approvals Hub with tab selected
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && window.location.pathname === "/procurement/approvals") {
       window.location.href = `/procurement/approvals?tab=${item.tab}`;
     } else {
-      navigate({ to: "/procurement/approvals" });
+      navigate({ to: "/procurement/approvals", search: { tab: item.tab } as any });
     }
   };
 
   const handleOpenHub = () => {
     setOpen(false);
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && window.location.pathname === "/procurement/approvals") {
       window.location.href = "/procurement/approvals";
     } else {
       navigate({ to: "/procurement/approvals" });
@@ -168,17 +172,6 @@ export function ApprovalNotificationBell() {
             >
               {totalCount} Pending
             </Badge>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-              onClick={() => refetch()}
-              title="Refresh notifications"
-            >
-              <RefreshCw
-                className={cn("w-3.5 h-3.5", isFetching && "animate-spin text-blue-600")}
-              />
-            </Button>
           </div>
         </div>
 

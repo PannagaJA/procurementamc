@@ -11,6 +11,8 @@ import {
   extractSpecialCaseJustification,
   isSpecialCaseRfq,
 } from "@/lib/procurement/specialCase";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildCsSteps } from "@/lib/procurement/lifecycleProgress";
 import {
   Dialog,
   DialogContent,
@@ -522,6 +524,8 @@ export default function ComparativeStatements() {
                               {extractSpecialCaseJustification(cs.rfqs?.notes)}
                             </div>
                           )}
+
+                          <ProcurementTimeline steps={buildCsSteps(cs)} compact />
 
                           {/* Line items table */}
                           {cs.comparative_statement_lines &&

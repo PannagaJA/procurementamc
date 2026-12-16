@@ -210,6 +210,8 @@ export const getSystemAuditLogs = createServerFn({ method: "POST" })
 
     for (const po of pos ?? []) {
       const cr = actor(po.created_by);
+      const justMatch = String(po.scope_of_supply || "").match(/Justification:\s*(.+)/i);
+      const justText = justMatch?.[1]?.trim();
       push({
         id: `po-create-${po.id}`,
         timestamp: po.created_at,
@@ -219,7 +221,12 @@ export const getSystemAuditLogs = createServerFn({ method: "POST" })
         actorName: cr.name,
         actorEmail: cr.email,
         actorRole: "Procurement",
-        details: `Value: ₹${Number(po.total_value ?? po.total_amount ?? 0).toLocaleString("en-IN")}`,
+        details: [
+          `Value: ₹${Number(po.total_value ?? po.total_amount ?? 0).toLocaleString("en-IN")}`,
+          justText ? `Justification: ${justText}` : null,
+        ]
+          .filter(Boolean)
+          .join(" • "),
       });
       if (po.approved_by && po.approved_at) {
         const app = actor(po.approved_by);

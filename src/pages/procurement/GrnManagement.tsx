@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildGrnSteps } from "@/lib/procurement/lifecycleProgress";
 import {
   Dialog,
   DialogContent,
@@ -758,6 +760,7 @@ export default function GrnManagement() {
                         </CardHeader>
 
                         <CardContent className="pt-4 space-y-3">
+                          <ProcurementTimeline steps={buildGrnSteps(grn)} compact />
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800">
                               <span className="text-slate-500 block">Accepted Total</span>
