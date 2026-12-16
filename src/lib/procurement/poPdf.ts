@@ -89,12 +89,12 @@ export async function buildPoPdf(po: any): Promise<jsPDF> {
     format: "a4",
   });
 
-  // 1. Load institutional logo (/amc.jpeg)
+  // 1. Load institutional logo (/pologo.png)
   let logoData: string | null = null;
   try {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.src = "/amc.jpeg";
+    img.src = "/pologo.png";
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = reject;
@@ -104,263 +104,222 @@ export async function buildPoPdf(po: any): Promise<jsPDF> {
     canvas.height = img.height;
     const ctx = canvas.getContext("2d");
     ctx?.drawImage(img, 0, 0);
-    logoData = canvas.toDataURL("image/jpeg");
+    logoData = canvas.toDataURL("image/png");
   } catch (e) {
-    console.warn("Could not load /amc.jpeg logo into PDF canvas:", e);
+    console.warn("Could not load /pologo.png logo into PDF canvas:", e);
   }
 
   // Add logo if available
   if (logoData) {
-    doc.addImage(logoData, "JPEG", 14, 10, 22, 22);
+    doc.addImage(logoData, "PNG", 14, 10, 26, 21);
   }
 
   // Institutional Header
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
-  doc.setTextColor(30, 41, 59); // slate-800
-  doc.text("AMC INSTITUTIONS & ENGINEERING COLLEGE", 40, 16);
+  doc.setFont("times", "bolditalic");
+  doc.setFontSize(16);
+  doc.setTextColor(15, 23, 42); // slate-900
+  doc.text("Paramahamsa Foundation Trust (Regd.)", 44, 18);
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105); // slate-600
-  doc.text(
-    "Approved by AICTE, New Delhi | Affiliated to VTU, Belagavi | Accredited by NAAC & NBA",
-    40,
-    20.5,
-  );
-  doc.text(
-    "18th K.M. Bannerghatta Main Road, Kalkere, Bengaluru - 560083, Karnataka, India",
-    40,
-    24.5,
-  );
-
-  doc.setFont("helvetica", "bold");
+  doc.setFont("times", "normal");
   doc.setFontSize(8.5);
-  doc.setTextColor(30, 58, 138); // blue-900
-  doc.text("CENTRAL PROCUREMENT CELL & CENTRAL STORES DIVISION", 40, 29);
+  doc.setTextColor(51, 65, 85); // slate-700
+  doc.text(
+    "No. 157, AMC Building, 30th Cross, 6th Main, 4th Block, Jayanagar, Bengaluru - 560011",
+    44,
+    24,
+  );
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text("GSTIN: 29AAAAA0000A1Z5 | PAN: AAAAA0000A | Email: procurement@amc.ac.in", 40, 33);
-
-  // Separator line
-  doc.setDrawColor(30, 58, 138);
-  doc.setLineWidth(0.8);
-  doc.line(14, 36, 196, 36);
-
-  doc.setDrawColor(203, 213, 225);
-  doc.setLineWidth(0.2);
-  doc.line(14, 37.5, 196, 37.5);
-
-  // Document Title Bar
-  doc.setFillColor(241, 245, 249);
-  doc.rect(14, 40, 182, 8, "F");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
+  // Centered PURCHASE ORDER title
+  doc.setFont("times", "bold");
+  doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
-  doc.text("PURCHASE ORDER", 18, 45.5);
+  doc.text("PURCHASE ORDER", 105, 39, { align: "center" });
 
-  doc.setFontSize(8.5);
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor(30, 58, 138);
-  doc.text(`PO No: ${po.po_number || "DRAFT"}`, 120, 45.5);
-  doc.setFont("helvetica", "normal");
-  doc.setTextColor(71, 85, 105);
-  doc.text(`Status: ${(po.status || "DRAFT").toUpperCase()}`, 168, 45.5);
+  // PO No & Date Row
+  doc.setFont("times", "bold");
+  doc.setFontSize(9.5);
+  doc.text(`PONo. ${po.po_number || "DRAFT"}`, 14, 46);
+  doc.text(`Date: ${poDateFormatted}`, 196, 46, { align: "right" });
 
-  // Metadata 2-Column Box
-  const prApprovalDate = pr?.approved_at
-    ? new Date(pr.approved_at).toLocaleDateString("en-IN", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      })
-    : null;
+  // Vendor Information | Ship To 2-Column Bordered Table
+  const vendorContact = [bankDetails.contact_person, bankDetails.phone, bankDetails.email]
+    .filter(Boolean)
+    .join(" | ");
+  const vendorInfoText = [
+    vendor?.name || "N/A",
+    vendor?.registered_address || "Registered Address on file",
+    vendorContact || null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-  const orderInfoBody = [
-    [
-      `PO Date: ${poDateFormatted}\nPO Type: ${(po.type || po.po_type || "regular").toUpperCase().replace("_", " ")}\nPR Ref: ${pr?.pr_number || "Direct"}${prApprovalDate ? ` (Apprv: ${prApprovalDate})` : ""}\nDept: ${pr?.departments?.name || "General Central Stores"}\nApprover: ${(po.current_approver_role || "Competent Authority").toUpperCase()}`,
-      `SUPPLIER / VENDOR DETAILS:\n${vendor?.name || "N/A"}\nGSTIN: ${vendor?.gst_number || "N/A"}\nPAN: ${vendor?.pan_number || "N/A"}\nAddress: ${vendor?.registered_address || "Registered Address on file"}\nContact: ${[bankDetails.email, bankDetails.phone].filter(Boolean).join(", ") || "On File"}`,
-    ],
-  ];
+  const shipToText =
+    "AMC Institutions\n\nParamahamsa Foundation Trust\n30th Cross, No 157 4th Block Jaya Nagar\nBangalore - 560011";
 
   autoTable(doc, {
-    startY: 50,
+    startY: 48,
     margin: { left: 14, right: 14 },
-    body: orderInfoBody,
-    theme: "plain",
-    styles: {
-      fontSize: 8,
-      cellPadding: 3,
-      lineColor: [203, 213, 225],
+    head: [["Vendor Information", "Ship To"]],
+    body: [
+      [vendorInfoText, shipToText],
+      [
+        { content: `GSTIN: ${vendor?.gst_number || "N/A"}`, styles: { fontStyle: "bold" } },
+        { content: "GSTIN: 29AAATP1503F1ZW", styles: { fontStyle: "bold" } },
+      ],
+    ],
+    theme: "grid",
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [15, 23, 42],
+      font: "times",
+      fontStyle: "normal",
+      fontSize: 9.5,
+      halign: "center",
+      lineColor: [30, 41, 59],
       lineWidth: 0.3,
+    },
+    styles: {
+      font: "times",
+      fontSize: 9,
+      textColor: [15, 23, 42],
+      cellPadding: 3,
+      halign: "center",
       valign: "top",
+      lineColor: [30, 41, 59],
+      lineWidth: 0.3,
     },
     columnStyles: {
-      0: { cellWidth: 90, fillColor: [248, 250, 252] },
-      1: { cellWidth: 92, fillColor: [255, 255, 255] },
+      0: { cellWidth: 91 },
+      1: { cellWidth: 91 },
     },
   });
 
-  // Line items table: the vendor's quoted prices when available (see poLineRows)
-  const currentY = (doc as any).lastAutoTable.finalY + 4;
-  const rs = (n: number | null) => (n === null ? "-" : `Rs. ${n.toLocaleString("en-IN")}`);
-  const tableRows: any[] = poLineRows(po).map((r, idx) => [
+  // Reference Sentence
+  let currentY = (doc as any).lastAutoTable.finalY + 7;
+  doc.setFont("times", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  const refParts = [
+    po.comparative_statements?.rfqs?.rfq_number
+      ? `Ref. No. ${po.comparative_statements.rfqs.rfq_number}`
+      : pr?.pr_number
+        ? `Ref. No. ${pr.pr_number}`
+        : null,
+    po.rate_contracts?.contract_number ? `Contract No. ${po.rate_contracts.contract_number}` : null,
+  ].filter(Boolean);
+  const refLine = `We refer to your Quotation${refParts.length ? `, ${refParts.join(" and ")}` : ""} and are pleased to place an order as follows:`;
+  const wrappedRef = doc.splitTextToSize(refLine, 182);
+  doc.text(wrappedRef, 14, currentY);
+  currentY += wrappedRef.length * 4.5 + 3;
+
+  // 5-Column Items Table matching PO 697.pdf
+  const rows = poLineRows(po);
+  const venue = pr?.departments?.name || "AMC Institutions";
+  const rsAmount = (n: number) => `Rs.${n.toLocaleString("en-IN")}/-`;
+
+  const tableRows: any[] = rows.map((r, idx) => [
     idx + 1,
     r.description,
+    venue,
     `${r.qty} ${r.unit}`,
-    rs(r.unitRate),
-    rs(r.tax),
-    rs(r.amount),
+    rows.length === 1
+      ? {
+          content: rsAmount(totalValue),
+          styles: { fontStyle: "bold", fillColor: [184, 204, 184] },
+        }
+      : r.amount !== null
+        ? rsAmount(r.amount + (r.tax ?? 0))
+        : "Annexure",
   ]);
-  const summary = (label: string, value: number, color?: [number, number, number]) => [
-    "",
-    {
-      content: label,
-      colSpan: 4,
-      styles: { halign: "right", fontStyle: "bold", ...(color && { textColor: color }) },
-    },
-    { content: rs(value), styles: { fontStyle: "bold", ...(color && { textColor: color }) } },
-  ];
-  tableRows.push(summary("Subtotal / Base Value", basePrice));
-  tableRows.push(summary("Additional Taxes & GST", taxes));
-  tableRows.push(summary("TOTAL COMMITTED PO VALUE", totalValue, [30, 58, 138]));
+
+  if (rows.length > 1) {
+    tableRows.push([
+      {
+        content: "Grand Total (GST Inclusive)",
+        colSpan: 4,
+        styles: { halign: "right", fontStyle: "bold" },
+      },
+      {
+        content: rsAmount(totalValue),
+        styles: { halign: "center", fontStyle: "bold", fillColor: [184, 204, 184] },
+      },
+    ]);
+  }
 
   autoTable(doc, {
     startY: currentY,
     margin: { left: 14, right: 14 },
-    head: [["#", "Item Description & Scope of Supply", "Quantity", "Unit Rate", "Tax", "Amount"]],
+    head: [["Sl. No", "Description", "Venue", "BOQ", "GST Inclusive Amount"]],
     body: tableRows,
-    theme: "striped",
+    theme: "grid",
     headStyles: {
-      fillColor: [30, 58, 138],
-      textColor: [255, 255, 255],
-      fontSize: 8,
-      fontStyle: "bold",
+      fillColor: [255, 255, 255],
+      textColor: [15, 23, 42],
+      font: "times",
+      fontStyle: "normal",
+      fontSize: 9,
+      halign: "center",
+      lineColor: [30, 41, 59],
+      lineWidth: 0.3,
     },
     styles: {
-      fontSize: 8,
+      font: "times",
+      fontSize: 9,
+      textColor: [15, 23, 42],
       cellPadding: 2.5,
+      halign: "center",
+      valign: "middle",
+      lineColor: [30, 41, 59],
+      lineWidth: 0.3,
       overflow: "linebreak",
     },
     columnStyles: {
-      0: { cellWidth: 8, halign: "center" },
-      1: { cellWidth: 74 },
-      2: { cellWidth: 22, halign: "center" },
-      3: { cellWidth: 26, halign: "right" },
-      4: { cellWidth: 22, halign: "right" },
-      5: { cellWidth: 30, halign: "right" },
+      0: { cellWidth: 16 },
+      1: { cellWidth: 64 },
+      2: { cellWidth: 36 },
+      3: { cellWidth: 26 },
+      4: { cellWidth: 40 },
     },
   });
 
-  // Amount in words
-  let afterTableY = (doc as any).lastAutoTable.finalY + 4;
-  doc.setFillColor(248, 250, 252);
-  doc.rect(14, afterTableY, 182, 7, "F");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
-  doc.setTextColor(30, 41, 59);
-  doc.text(`Amount in Words: ${amountWords}`, 17, afterTableY + 4.8);
+  // GRAND TOTAL IN WORDS
+  let afterTableY = (doc as any).lastAutoTable.finalY + 7;
+  doc.setFont("times", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  const wordsLine = doc.splitTextToSize(`GRAND TOTAL IN WORDS: ${amountWords}`, 182);
+  doc.text(wordsLine, 14, afterTableY);
 
-  // Terms & Conditions Block
-  afterTableY += 11;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(30, 58, 138);
-  doc.text("COMMERCIAL TERMS & STATUTORY CONDITIONS:", 14, afterTableY);
+  // Terms & Conditions (left) + Approved by / AMC Institution (right)
+  const footerY = Math.max(afterTableY + wordsLine.length * 4.5 + 18, 175);
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(51, 65, 85);
+  doc.setFont("times", "bold");
+  doc.setFontSize(9.5);
+  doc.text("Terms & Conditions:", 14, footerY);
   const terms = [
-    `1. Delivery Timeline: ${po.delivery_timeline || "Within 14 calendar days"} at Central Stores, AMC Campus.`,
-    `2. Payment Terms: ${po.payment_terms || "100% after verification, physical GRN inspection, and 3-way match"}.`,
-    "3. Quality & Inspection: Goods are subject to strict quality verification by Central Stores & Department Technical Committee.",
-    "4. Tax Invoicing: Original Tax Invoice quoting this PO Number, PR Number, and AMC GSTIN must accompany the consignment.",
-    "5. Warranty Clause: 12 months comprehensive on-site warranty from date of acceptance unless specified otherwise.",
+    `> ${po.delivery_timeline ? `Delivery: ${po.delivery_timeline}` : "Deliver at the earliest possible date."}`,
+    "> Price includes GST and transportation costs.",
+    `> ${po.payment_terms || "Full payment to be made as per institutional terms."}`,
   ];
-  terms.forEach((term, idx) => {
-    doc.text(term, 14, afterTableY + 4.5 + idx * 3.8);
+  terms.forEach((t, idx) => {
+    doc.text(t, 16, footerY + 5 + idx * 4.5);
   });
 
-  // Signatures Block
-  const sigY = Math.max(afterTableY + 22, 228);
-  doc.setDrawColor(203, 213, 225);
-  doc.setLineWidth(0.3);
-  doc.line(14, sigY, 196, sigY);
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
-  doc.setTextColor(30, 41, 59);
-
-  // Col 1: Prepared
-  doc.text("Prepared & Issued By", 20, sigY + 6);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text("Central Procurement Cell", 20, sigY + 10);
-  doc.text("Procurement Officer", 20, sigY + 14);
-
-  // Col 2: Verified
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
-  doc.setTextColor(30, 41, 59);
-  doc.text("Finance & Inward Verification", 80, sigY + 6);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text("Finance & Accounts Division", 80, sigY + 10);
-  doc.text("Budget Head Cleared", 80, sigY + 14);
-
-  // Col 3: Approved
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
-  doc.setTextColor(30, 41, 59);
-  doc.text("Sanctioned & Approved By", 145, sigY + 6);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text("Competent Sanctioning Authority", 145, sigY + 10);
-  doc.text(
-    `Role: ${(po.current_approver_role || "Executive Vice President").toUpperCase()}`,
-    145,
-    sigY + 14,
-  );
+  doc.setFont("times", "normal");
+  doc.setFontSize(9);
   if (approvedDateFormatted) {
-    doc.text(`Approved Date: ${approvedDateFormatted}`, 145, sigY + 18);
+    doc.text(
+      `${(po.current_approver_role || "Competent Authority").toUpperCase()} (${approvedDateFormatted})`,
+      180,
+      footerY - 4,
+      { align: "right" },
+    );
   }
+  doc.text("Approved by", 165, footerY + 2, { align: "center" });
 
-  // Circulation Copy Endorsement (SOP §8.5, Page 20)
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(7);
-  doc.setTextColor(71, 85, 105);
-  doc.text("CIRCULATION COPY ENDORSEMENT:", 14, sigY + 23);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(6.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `1. Indenting User Department (${pr?.departments?.name || "User Dept"}) — for user technical verification & acceptance`,
-    14,
-    sigY + 27,
-  );
-  doc.text(
-    "2. Central Stores & Inventory Division — for delivery tracking, inward inspection, and GRN preparation",
-    14,
-    sigY + 30.5,
-  );
-  doc.text(
-    "3. Finance & Accounts Division — for 3-way match (PO / DC / GRN / Invoice) and payment clearance",
-    14,
-    sigY + 34,
-  );
-  doc.text("4. Supplier Master Record — procurement compliance audit trail", 14, sigY + 37.5);
-
-  // Footer note
-  doc.setFontSize(6.5);
-  doc.setTextColor(148, 163, 184);
-  doc.text("This is an official computer-generated document issued by AMC Institutions.", 14, 285);
-  doc.text(`Generated on: ${new Date().toLocaleString("en-IN")}`, 145, 285);
+  doc.setFont("times", "bold");
+  doc.setFontSize(9.5);
+  doc.text("AMC Institution", 165, footerY + 14, { align: "center" });
 
   return doc;
 }
