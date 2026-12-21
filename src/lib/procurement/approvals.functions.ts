@@ -26,6 +26,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       held.includes("director_admin_finance") ||
       held.includes("procurement_officer");
     const isEvpOrAdmin = isAdmin || held.includes("evp");
+    const isServiceStaff = held.includes("service");
 
     // 1. Pending Purchase Requisitions
     let prQuery = queryDb
@@ -143,6 +144,8 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       { data: emergencyProcurements },
       { data: rcRaw },
       { data: vData },
+      { data: assignedTicketsRaw },
+      { data: adminTicketsRaw },
     ] = await Promise.all([
       prQuery,
       csQuery,
@@ -173,6 +176,22 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
             .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
             .eq("status", "under_review")
             .order("created_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
+      isServiceStaff
+        ? queryDb
+            .from("tickets")
+            .select("id, ticket_number, department, issue_category, priority, status, created_at, updated_at")
+            .eq("assigned_to", context.userId)
+            .in("status", ["pending", "in-progress", "waiting-for-user"])
+            .order("updated_at", { ascending: false })
+        : Promise.resolve({ data: [] }),
+      isAdmin
+        ? queryDb
+            .from("tickets")
+            .select("id, ticket_number, department, issue_category, priority, status, assigned_to, created_at, updated_at")
+            .or("status.eq.resolved,and(status.eq.pending,assigned_to.is.null)")
+            .order("updated_at", { ascending: false })
+            .limit(50)
         : Promise.resolve({ data: [] }),
     ]);
 
@@ -243,6 +262,10 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     });
 
     const reviewVendors: any[] = vData ?? [];
+    const assignedTickets: any[] = assignedTicketsRaw ?? [];
+    const adminTickets: any[] = (adminTicketsRaw ?? []).filter(
+      (t: any) => !assignedTickets.some((at: any) => at.id === t.id),
+    );
 
     const prCount = (prs ?? []).length;
     const csCount = (css ?? []).length;
@@ -252,6 +275,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     const epCount = (emergencyProcurements ?? []).length;
     const rcCount = rateContracts.length;
     const vendorCount = reviewVendors.length;
+    const ticketCount = assignedTickets.length + adminTickets.length;
 
     return {
       ok: true as const,
@@ -265,7 +289,17 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
         emergency: epCount,
         rateContracts: rcCount,
         vendors: vendorCount,
-        total: prCount + csCount + poCount + amCount + invCount + epCount + rcCount + vendorCount,
+        tickets: ticketCount,
+        total:
+          prCount +
+          csCount +
+          poCount +
+          amCount +
+          invCount +
+          epCount +
+          rcCount +
+          vendorCount +
+          ticketCount,
       },
       prs: prs ?? [],
       comparativeStatements: css ?? [],
@@ -275,6 +309,8 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       emergencyProcurements: emergencyProcurements ?? [],
       rateContracts,
       vendors: reviewVendors,
+      assignedTickets,
+      adminTickets,
     };
   });
 

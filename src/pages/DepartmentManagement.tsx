@@ -64,7 +64,9 @@ export default function DepartmentManagement() {
       if (error) throw error;
       // Auditor / Corporate Office view the list read-only.
       setIsAdmin(
-        (roleData ?? []).some((r) => ["admin", "auditor", "corporate_office"].includes(r.role)),
+        (roleData ?? []).some((r) =>
+          ["admin", "procurement_officer", "auditor", "corporate_office"].includes(r.role),
+        ),
       );
     } catch (err) {
       console.error("Failed to check admin role", err);

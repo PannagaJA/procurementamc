@@ -2556,6 +2556,7 @@ export type Database = {
         | "procurement_executive"
         | "stores"
         | "finance"
+        | "service"
         | "chairman"
         | "vice_chairman"
         | "auditor"

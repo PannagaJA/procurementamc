@@ -33,6 +33,7 @@ export function computePrimaryRole(roles: RoleEntry[]): string | null {
     roles.find((r) => r.role === "hod")?.role ||
     roles.find((r) => r.role === "stores")?.role ||
     roles.find((r) => r.role === "finance")?.role ||
+    roles.find((r) => r.role === "service")?.role ||
     roles.find((r) => r.role === "librarian")?.role ||
     roles.find((r) => r.role === "auditor")?.role ||
     roles.find((r) => r.role === "corporate_office")?.role ||
@@ -57,6 +58,8 @@ export function getRoleDefaultPath(role: string | null): string {
       return "/procurement/grns";
     case "finance":
       return "/procurement/invoices";
+    case "service":
+      return "/service/tickets";
     case "purchase_committee":
     case "evp":
     case "chairman":

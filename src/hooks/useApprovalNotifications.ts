@@ -15,11 +15,21 @@ export const APPROVAL_ROLES = [
   "evp",
   "hod",
   "finance",
+  "service",
 ];
 
 export type PendingApprovalNotification = {
   id: string;
-  type: "pr" | "po" | "cs" | "invoice" | "amendment" | "emergency" | "rateContract" | "vendor";
+  type:
+    | "pr"
+    | "po"
+    | "cs"
+    | "invoice"
+    | "amendment"
+    | "emergency"
+    | "rateContract"
+    | "vendor"
+    | "ticket";
   title: string;
   subtitle: string;
   badgeText: string;
@@ -89,6 +99,8 @@ export function useApprovalNotifications() {
       .on("postgres_changes", { event: "*", schema: "public", table: "emergency_procurements" }, scheduleInvalidate)
       .on("postgres_changes", { event: "*", schema: "public", table: "rate_contracts" }, scheduleInvalidate)
       .on("postgres_changes", { event: "*", schema: "public", table: "vendors" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "tickets" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "ticket_updates" }, scheduleInvalidate)
       .subscribe();
 
     // Listen to local application events when decisions are saved
@@ -224,6 +236,34 @@ export function useApprovalNotifications() {
       });
     });
 
+    // 7c. Assigned Service Tickets (Service role)
+    (data.assignedTickets ?? []).forEach((t: any) => {
+      list.push({
+        id: `ticket-${t.id}`,
+        type: "ticket",
+        title: t.ticket_number || "Service Ticket",
+        subtitle: `${t.department || "General"} • ${t.issue_category || "Service"} (${t.priority})`,
+        badgeText: t.status === "in-progress" ? "In Progress" : "Assigned Ticket",
+        createdAt: t.updated_at || t.created_at,
+        tab: "service",
+        raw: t,
+      });
+    });
+
+    // 7d. Admin Ticket Action Queue (Unassigned pending tickets + Resolved tickets awaiting Verify & Close)
+    (data.adminTickets ?? []).forEach((t: any) => {
+      list.push({
+        id: `admin-ticket-${t.id}`,
+        type: "ticket",
+        title: t.ticket_number || "Ticket",
+        subtitle: `${t.department || "General"} • ${t.issue_category || "Issue"} (${t.priority})`,
+        badgeText: t.status === "resolved" ? "Verify & Close" : "Needs Assignment",
+        createdAt: t.updated_at || t.created_at,
+        tab: "admin-tickets",
+        raw: t,
+      });
+    });
+
     // Sort newest first
     list.sort((a, b) => {
       const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -243,6 +283,7 @@ export function useApprovalNotifications() {
     emergency: 0,
     rateContracts: 0,
     vendors: 0,
+    tickets: 0,
     total: 0,
   };
 

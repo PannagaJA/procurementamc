@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ArrowRight,
   ShieldAlert,
+  Wrench,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
@@ -69,6 +70,10 @@ export function ApprovalNotificationBell() {
 
   const handleItemClick = (item: PendingApprovalNotification) => {
     setOpen(false);
+    if (item.type === "ticket") {
+      navigate({ to: item.tab === "admin-tickets" ? "/admin/tickets" : "/service/tickets" });
+      return;
+    }
     if (typeof window !== "undefined" && window.location.pathname === "/procurement/approvals") {
       window.location.href = `/procurement/approvals?tab=${item.tab}`;
     } else {
@@ -78,6 +83,10 @@ export function ApprovalNotificationBell() {
 
   const handleOpenHub = () => {
     setOpen(false);
+    if ((counts.tickets ?? 0) > 0 && counts.total === counts.tickets) {
+      navigate({ to: "/service/tickets" });
+      return;
+    }
     if (typeof window !== "undefined" && window.location.pathname === "/procurement/approvals") {
       window.location.href = "/procurement/approvals";
     } else {
@@ -103,6 +112,8 @@ export function ApprovalNotificationBell() {
         return <FileEdit className="w-4 h-4 text-orange-600 dark:text-orange-400" />;
       case "vendor":
         return <FileText className="w-4 h-4 text-teal-600 dark:text-teal-400" />;
+      case "ticket":
+        return <Wrench className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
       default:
         return <ShieldAlert className="w-4 h-4 text-slate-600" />;
     }
@@ -293,6 +304,19 @@ export function ApprovalNotificationBell() {
                 Vendors ({counts.vendors})
               </button>
             )}
+            {(counts.tickets ?? 0) > 0 && (
+              <button
+                onClick={() => setFilterType("ticket")}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg font-medium transition-colors shrink-0",
+                  filterType === "ticket"
+                    ? "bg-indigo-600 text-white"
+                    : "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100",
+                )}
+              >
+                Tickets ({counts.tickets})
+              </button>
+            )}
           </div>
         )}
 
@@ -362,7 +386,9 @@ export function ApprovalNotificationBell() {
             className="text-xs h-8 px-3 font-semibold bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full"
             onClick={handleOpenHub}
           >
-            Open Approvals Hub
+            {(counts.tickets ?? 0) > 0 && counts.total === counts.tickets
+              ? "Open Assigned Tickets"
+              : "Open Approvals Hub"}
             <ArrowRight className="w-3.5 h-3.5 ml-1" />
           </Button>
         </div>

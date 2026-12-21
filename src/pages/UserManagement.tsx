@@ -671,6 +671,7 @@ const UserManagement = () => {
                               </SelectItem>
                               <SelectItem value="purchase_committee">Purchase Committee</SelectItem>
                               <SelectItem value="stores">Stores</SelectItem>
+                              <SelectItem value="service">Service</SelectItem>
                               <SelectItem value="finance">Finance</SelectItem>
                               <SelectItem value="evp">EVP</SelectItem>
                               <SelectItem value="chairman">Chairman</SelectItem>
@@ -793,7 +794,6 @@ const UserManagement = () => {
                   value={newUserForm.role}
                   onValueChange={(val) => {
                     const role = val as AppRole;
-                    // Auto-select Management department for non-academic roles if empty
                     const mgmtDept = departments.find(
                       (d) =>
                         d.name.toLowerCase() === "management" ||
@@ -803,7 +803,7 @@ const UserManagement = () => {
                       ...prev,
                       role,
                       departmentId:
-                        role === "hod" || role === "faculty"
+                        role === "hod" || role === "faculty" || role === "service"
                           ? prev.departmentId
                           : prev.departmentId || mgmtDept?.id || "",
                     }));
@@ -823,6 +823,7 @@ const UserManagement = () => {
                     <SelectItem value="purchase_committee">Purchase Committee</SelectItem>
                     <SelectItem value="stores">Stores / Receiving</SelectItem>
                     <SelectItem value="finance">Finance Officer</SelectItem>
+                    <SelectItem value="service">Service</SelectItem>
                     <SelectItem value="evp">Executive Vice President (EVP)</SelectItem>
                     <SelectItem value="chairman">Chairman (EVP authority)</SelectItem>
                     <SelectItem value="vice_chairman">Vice Chairman (EVP authority)</SelectItem>
@@ -845,7 +846,9 @@ const UserManagement = () => {
                   Department{" "}
                   {newUserForm.role === "hod" || newUserForm.role === "faculty"
                     ? "*"
-                    : "(Defaults to Management)"}
+                    : newUserForm.role === "service"
+                      ? "(e.g. Plumbing, Painting, Electrical)"
+                      : "(Defaults to Management)"}
                 </Label>
                 <Select
                   value={newUserForm.departmentId}

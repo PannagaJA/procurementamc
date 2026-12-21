@@ -31,7 +31,21 @@ import {
   SearchIcon,
   FileTextIcon,
   DownloadIcon,
+  UserPlus,
+  History,
+  ExternalLink,
+  CheckCircle2,
+  Clock,
 } from "lucide-react";
+import {
+  adminCloseOrUpdateTicket,
+  assignTicket,
+  getTicketTimeline,
+  listAdminTickets,
+  listServiceUsers,
+} from "@/lib/tickets/tickets.functions";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { triggerApprovalRefresh } from "@/hooks/useApprovalNotifications";
 import Layout from "@/components/Layout";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
@@ -55,6 +69,7 @@ interface Ticket {
   priority: "low" | "medium" | "high" | string;
   // added service-approved/service-rejected
   status: string;
+  assigned_to?: string | null;
   created_at: string;
   updated_at: string;
   created_by: string | null;
@@ -101,7 +116,9 @@ const AdminTicketDashboard = () => {
 
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isAdmin, setIsAdmin] = useState(() => Boolean(authCtx?.canViewAdmin));
+  const [isAdmin, setIsAdmin] = useState(() =>
+    Boolean(authCtx?.canViewAdmin || authCtx?.hasRole?.("procurement_officer")),
+  );
   const [isPrinciple, setIsPrinciple] = useState(() =>
     Boolean(authCtx?.hasRole?.("principal") || authCtx?.hasRole?.("principle")),
   );
@@ -109,7 +126,7 @@ const AdminTicketDashboard = () => {
   // Sync instantaneously whenever auth roles are ready
   useEffect(() => {
     if (authCtx?.roles && authCtx.roles.length > 0) {
-      setIsAdmin(authCtx.canViewAdmin);
+      setIsAdmin(Boolean(authCtx.canViewAdmin || authCtx.hasRole("procurement_officer")));
       setIsPrinciple(authCtx.hasRole("principal") || authCtx.hasRole("principle"));
     }
   }, [authCtx?.roles]);
@@ -122,7 +139,7 @@ const AdminTicketDashboard = () => {
     admin_notes: "",
   });
   const [filters, setFilters] = useState({
-    status: "all",
+    status: "open",
     priority: "all",
     department: "",
     search: "",
@@ -132,6 +149,87 @@ const AdminTicketDashboard = () => {
   // reportDateRange represents number of months for the report window
   const [showReports, setShowReports] = useState(false);
   const [showFiltersLocal, setShowFiltersLocal] = useState(true);
+  const [serviceUsers, setServiceUsers] = useState<
+    {
+      id: string;
+      full_name: string;
+      email: string;
+      department_id: string | null;
+      department_name: string;
+      open_tickets: number;
+    }[]
+  >([]);
+  const [assignTarget, setAssignTarget] = useState<Ticket | null>(null);
+  const [assignDeptFilter, setAssignDeptFilter] = useState<string>("all");
+  const [assignUserId, setAssignUserId] = useState("");
+  const [assignNotes, setAssignNotes] = useState("");
+  const [confirmAssignOpen, setConfirmAssignOpen] = useState(false);
+  const [assigning, setAssigning] = useState(false);
+  const [timelineTicket, setTimelineTicket] = useState<any | null>(null);
+  const [timelineItems, setTimelineItems] = useState<any[]>([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+
+  useEffect(() => {
+    (listServiceUsers as any)()
+      .then((res: any) => {
+        if (res?.ok) setServiceUsers(res.users || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openAssignDialog = (ticket: Ticket) => {
+    setAssignTarget(ticket);
+    const existingAssignee = serviceUsers.find((u) => u.id === ticket.assigned_to);
+    setAssignDeptFilter(existingAssignee?.department_name || "all");
+    setAssignUserId(ticket.assigned_to || "");
+    setAssignNotes("");
+  };
+
+  const handleConfirmAssign = async () => {
+    if (!assignTarget || !assignUserId) return;
+    setConfirmAssignOpen(false);
+    setAssigning(true);
+    try {
+      const res = await (assignTicket as any)({
+        data: {
+          ticket_id: assignTarget.id,
+          assigned_to: assignUserId,
+          notes: assignNotes.trim() || null,
+        },
+      });
+      if (!res?.ok) {
+        toast({
+          variant: "destructive",
+          title: "Assignment failed",
+          description: res?.error || "Unable to assign ticket.",
+        });
+        return;
+      }
+      toast({
+        title: "Ticket Assigned",
+        description: `${assignTarget.ticket_number} assigned to ${res.assigneeLabel}.`,
+      });
+      setAssignTarget(null);
+      triggerApprovalRefresh();
+      await fetchAllTickets();
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  const openTimelineDialog = async (ticket: Ticket) => {
+    setTimelineTicket(ticket);
+    setTimelineLoading(true);
+    try {
+      const res = await (getTicketTimeline as any)({ data: { ticket_id: ticket.id } });
+      if (res?.ok) {
+        setTimelineItems(res.timeline || []);
+        setTimelineTicket(res.ticket || ticket);
+      }
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
 
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -149,26 +247,12 @@ const AdminTicketDashboard = () => {
 
   const fetchStats = useCallback(async () => {
     try {
-      const { data: allTickets, error } = await supabase.from("tickets").select("status");
-
-      if (error) throw error;
-
-      const total = allTickets?.length || 0;
-      const pending =
-        allTickets?.filter((t) => t.status === "pending" || t.status === "pending_principal")
-          .length || 0;
-      const inProgress = allTickets?.filter((t) => t.status === "in-progress").length || 0;
-      const waitingForUser = allTickets?.filter((t) => t.status === "waiting-for-user").length || 0;
-      const resolved =
-        allTickets?.filter((t) => t.status === "resolved" || t.status === "completed").length || 0;
-
-      setStats({
-        total,
-        pending,
-        inProgress,
-        waitingForUser,
-        resolved,
+      const res = await (listAdminTickets as any)({
+        data: { status: "all", page: 1, pageSize: 1 },
       });
+      if (res?.ok && res.stats) {
+        setStats(res.stats);
+      }
     } catch (error) {
       console.error("Error fetching stats:", error);
     }
@@ -251,54 +335,25 @@ const AdminTicketDashboard = () => {
       // Role checking is already done in checkUserRoles function
       // If user reaches here, they have either admin or principle role
 
-      let query = supabase
-        .from("tickets")
-        .select("*", { count: "exact" })
-        .order("created_at", { ascending: false });
+      const res = await (listAdminTickets as any)({
+        data: {
+          status: filters.status,
+          priority: filters.priority,
+          department: filters.department,
+          search: filters.search,
+          category: filters.category,
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+        },
+      });
 
-      // Status filtering:
-      // "all" -> shows all tickets
-      // "open" -> shows active/open tickets only
-      // otherwise -> exact status match
-      if (filters.status === "open") {
-        query = query
-          .neq("status", "pending_principal")
-          .neq("status", "procure-rejected")
-          .neq("status", "service-rejected")
-          .neq("status", "resolved")
-          .neq("status", "completed")
-          .neq("status", "procure-completed");
-      } else if (filters.status !== "all") {
-        query = query.eq("status", filters.status);
-      }
-      if (filters.priority !== "all") {
-        query = query.eq("priority", filters.priority);
-      }
-      if (filters.department && String(filters.department).trim() !== "") {
-        query = query.ilike("department", `%${String(filters.department).trim()}%`);
-      }
-      const searchTerm = String(filters.search || "").trim();
-      if (searchTerm !== "") {
-        const esc = searchTerm.replace(/%/g, "\\%").replace(/,/g, "");
-        query = query.or(
-          `ticket_number.ilike.%${esc}%,name.ilike.%${esc}%,email.ilike.%${esc}%,issue_description.ilike.%${esc}%`,
-        );
-      }
-      if (filters.category !== "all") {
-        query = query.eq("issue_category", filters.category);
-      }
-
-      // Apply pagination
-      query = createPaginatedQuery(query, pagination.page, pagination.pageSize);
-
-      const { data, error, count } = await query;
-
-      if (error) throw error;
+      if (!res?.ok) throw new Error(res?.error || "Failed to load tickets.");
 
       // compute SLA fields for each ticket before setting state
-      const withSLA = (data || []).map((t: Ticket) => computeTicketSLA(t));
+      const withSLA = (res.tickets || []).map((t: Ticket) => computeTicketSLA(t));
       setTickets(withSLA);
-      setTotal(count || 0);
+      setTotal(res.count || 0);
+      if (res.stats) setStats(res.stats);
     } catch (error) {
       console.error("Error fetching tickets:", error);
       const errorMessage =
@@ -510,7 +565,7 @@ const AdminTicketDashboard = () => {
   const checkUserRoles = async () => {
     // Fast path: if roles are already in AuthContext (0ms), use them directly
     if (authCtx?.roles && authCtx.roles.length > 0) {
-      const adminOk = authCtx.canViewAdmin;
+      const adminOk = Boolean(authCtx.canViewAdmin || authCtx.hasRole("procurement_officer"));
       const principalOk = authCtx.hasRole("principal") || authCtx.hasRole("principle");
       setIsAdmin(adminOk);
       setIsPrinciple(principalOk);
@@ -654,31 +709,14 @@ const AdminTicketDashboard = () => {
     }
 
     try {
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
-      if (userError || !user) throw new Error("Not authenticated");
-
-      // Ticket first: an RLS/trigger refusal must not leave a history row behind.
-      const { data: updated, error: ticketError } = await supabase
-        .from("tickets")
-        .update({ status: updateForm.status_to })
-        .eq("id", selectedTicket.id)
-        .select("id");
-      if (ticketError) throw ticketError;
-      if (!updated?.length) throw new Error("Ticket was not updated (no permission).");
-
-      const { error: updateError } = await supabase.from("ticket_updates").insert([
-        {
+      const res = await (adminCloseOrUpdateTicket as any)({
+        data: {
           ticket_id: selectedTicket.id,
-          status_from: selectedTicket.status,
-          status_to: updateForm.status_to,
-          admin_notes: updateForm.admin_notes,
-          updated_by: user.id,
+          status: updateForm.status_to,
+          notes: updateForm.admin_notes,
         },
-      ]);
-      if (updateError) throw updateError;
+      });
+      if (!res?.ok) throw new Error(res?.error || "Failed to update ticket.");
 
       toast({
         title: "Ticket Updated",
@@ -686,6 +724,7 @@ const AdminTicketDashboard = () => {
       });
 
       // Refresh the tickets list
+      triggerApprovalRefresh();
       await fetchAllTickets();
 
       // Close dialog and reset form
@@ -845,13 +884,14 @@ const AdminTicketDashboard = () => {
                     <th className="px-3 py-2 text-left">SLA Resolve By</th>
                     <th className="px-3 py-2 text-left">SLA Resolve Days Over</th>
                     <th className="px-3 py-2 text-left">Subject</th>
+                    <th className="px-3 py-2 text-left">Assigned To</th>
                     <th className="px-3 py-2 text-left">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {tickets.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-4 py-8 text-center text-muted-foreground">
+                      <td colSpan={11} className="px-4 py-8 text-center text-muted-foreground">
                         No tickets found matching the selected filters.
                       </td>
                     </tr>
@@ -924,15 +964,52 @@ const AdminTicketDashboard = () => {
                           })()}
                         </td>
                         <td className="px-3 py-2">{ticket.issue_category}</td>
+                        <td className="px-3 py-2 text-xs">
+                          {(() => {
+                            const assignee = serviceUsers.find((u) => u.id === ticket.assigned_to);
+                            return assignee ? (
+                              <Badge variant="secondary" className="font-medium text-xs">
+                                {assignee.full_name}
+                              </Badge>
+                            ) : (
+                              <span className="text-muted-foreground">Unassigned</span>
+                            );
+                          })()}
+                        </td>
                         <td className="px-3 py-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openUpdateDialog(ticket)}
-                            disabled={!isReadOnly && LOCKED_STATUSES.includes(ticket.status)}
-                          >
-                            {isReadOnly ? "View" : "Update"}
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!isReadOnly && !LOCKED_STATUSES.includes(ticket.status) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => openAssignDialog(ticket)}
+                                className="gap-1 text-xs"
+                              >
+                                <UserPlus className="w-3.5 h-3.5" /> Assign
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openTimelineDialog(ticket)}
+                              className="gap-1 text-xs"
+                            >
+                              <History className="w-3.5 h-3.5" /> Timeline
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openUpdateDialog(ticket)}
+                              disabled={!isReadOnly && LOCKED_STATUSES.includes(ticket.status)}
+                              className="text-xs"
+                            >
+                              {isReadOnly
+                                ? "View"
+                                : ticket.status === "resolved"
+                                  ? "Verify & Close"
+                                  : "Update"}
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1217,6 +1294,202 @@ const AdminTicketDashboard = () => {
                 </Button>
               </div>
             </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Assign to Service Staff Dialog */}
+        <Dialog open={!!assignTarget} onOpenChange={(o) => !o && setAssignTarget(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Assign Ticket — {assignTarget?.ticket_number || ""}</DialogTitle>
+              <DialogDescription>
+                Assign this ticket to a Service department staff member (e.g. Plumber, Electrician, Maintenance).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label>1. Service Department</Label>
+                <Select
+                  value={assignDeptFilter}
+                  onValueChange={(dept) => {
+                    setAssignDeptFilter(dept);
+                    const current = serviceUsers.find((u) => u.id === assignUserId);
+                    if (dept !== "all" && current?.department_name !== dept) {
+                      setAssignUserId("");
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Filter by department..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Service Departments</SelectItem>
+                    {Array.from(new Set(serviceUsers.map((u) => u.department_name)))
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((dept) => (
+                        <SelectItem key={dept} value={dept}>
+                          {dept}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>2. Service Staff Member *</Label>
+                <Select value={assignUserId} onValueChange={setAssignUserId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select service staff..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(() => {
+                      const filteredStaff =
+                        assignDeptFilter === "all"
+                          ? serviceUsers
+                          : serviceUsers.filter((u) => u.department_name === assignDeptFilter);
+                      return filteredStaff.length === 0 ? (
+                        <SelectItem value="_none" disabled>
+                          {serviceUsers.length === 0
+                            ? "No users with Service role found. Create one in Users."
+                            : `No service staff in ${assignDeptFilter}.`}
+                        </SelectItem>
+                      ) : (
+                        filteredStaff.map((u) => (
+                          <SelectItem key={u.id} value={u.id}>
+                            {u.full_name} · {u.department_name} ({u.open_tickets} open)
+                          </SelectItem>
+                        ))
+                      );
+                    })()}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Assignment Instructions (Optional)</Label>
+                <Textarea
+                  value={assignNotes}
+                  onChange={(e) => setAssignNotes(e.target.value)}
+                  placeholder="Location, contact details, or repair instructions..."
+                  rows={3}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" onClick={() => setAssignTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  disabled={!assignUserId || assigning}
+                  onClick={() => setConfirmAssignOpen(true)}
+                  className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full"
+                >
+                  {assigning ? "Assigning..." : "Assign Ticket"}
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        <ConfirmActionDialog
+          open={confirmAssignOpen}
+          onOpenChange={setConfirmAssignOpen}
+          title="Confirm Ticket Assignment"
+          description={`Assign ${assignTarget?.ticket_number || "this ticket"} to ${serviceUsers.find((u) => u.id === assignUserId)?.full_name || "selected staff"}?`}
+          confirmLabel="Confirm Assignment"
+          onConfirm={handleConfirmAssign}
+          loading={assigning}
+        />
+
+        {/* Full Ticket Audit Timeline & Proof of Work Dialog */}
+        <Dialog open={!!timelineTicket} onOpenChange={(o) => !o && setTimelineTicket(null)}>
+          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Clock className="w-5 h-5 text-indigo-600" />
+                Ticket Process Timeline — {timelineTicket?.ticket_number || ""}
+              </DialogTitle>
+              <DialogDescription>
+                Complete chronological history from creation, service assignment, proof of work, to closure.
+              </DialogDescription>
+            </DialogHeader>
+            {timelineLoading ? (
+              <div className="py-8 text-center text-sm text-muted-foreground">
+                Loading ticket timeline...
+              </div>
+            ) : (
+              <div className="space-y-4 py-2">
+                <div className="p-3 rounded-lg bg-muted/40 border text-xs space-y-1">
+                  <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                    <span>Ticket Raised • {new Date(timelineTicket?.created_at).toLocaleString("en-IN")}</span>
+                    <Badge variant="outline" className="capitalize">
+                      {timelineTicket?.status}
+                    </Badge>
+                  </div>
+                  <div className="text-muted-foreground">
+                    By {timelineTicket?.name || "User"} ({timelineTicket?.department || "General"})
+                    {timelineTicket?.assignee_name
+                      ? ` • Assigned to: ${timelineTicket.assignee_name}`
+                      : ""}
+                  </div>
+                </div>
+
+                {timelineItems.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-4">
+                    No updates logged yet.
+                  </p>
+                ) : (
+                  <div className="relative pl-5 border-l-2 border-border space-y-4">
+                    {timelineItems.map((item) => (
+                      <div key={item.id} className="relative space-y-1">
+                        <span className="absolute -left-[25px] top-1 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-background" />
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold">
+                            {item.actor_name}{" "}
+                            <span className="text-muted-foreground font-normal uppercase">
+                              ({item.actor_role})
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground">
+                            {new Date(item.created_at).toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        {item.status_to && (
+                          <div className="text-xs">
+                            <Badge variant="outline" className="text-[11px]">
+                              {item.status_from ? `${item.status_from} → ` : ""}
+                              {item.status_to}
+                            </Badge>
+                          </div>
+                        )}
+                        {item.notes && (
+                          <p className="text-xs text-foreground/90 whitespace-pre-line">
+                            {item.notes}
+                          </p>
+                        )}
+                        {item.proof_url && (
+                          <div className="pt-1 space-y-1.5">
+                            <a
+                              href={item.proof_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> View Proof of Work{" "}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                            {!item.proof_url.toLowerCase().endsWith(".pdf") && (
+                              <img
+                                src={item.proof_url}
+                                alt="Proof of work"
+                                className="max-h-48 rounded-lg border object-contain"
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </DialogContent>
         </Dialog>
       </div>

@@ -38,6 +38,7 @@ const PrincipalApprovals = () => {
     try {
       if (
         !hasRole("principal") &&
+        !hasRole("procurement_officer") &&
         primaryRole !== "principle" &&
         primaryRole !== "principal" &&
         !canViewAdmin

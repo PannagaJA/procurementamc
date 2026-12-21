@@ -28,6 +28,8 @@ import {
   X,
   Workflow,
   Wallet,
+  Wrench,
+  User as UserIcon,
   type LucideIcon,
 } from "lucide-react";
 
@@ -177,22 +179,25 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
   // General / Campus permissions
   // Auditor / Corporate Office get the admin's screens, read-only (no "Add Item").
   const canSeeAdminItems = isAdmin || isRole("admin") || Boolean(authCtx?.canViewAdmin);
+  const canSeeCampusAdminItems = canSeeAdminItems || isRole("procurement_officer");
   const isReadOnly = Boolean(authCtx?.isReadOnly);
   const canSeeViewerItems = isViewer || isRole("viewer");
   const canSeeHodInventory = isHod || isRole("hod");
   const canSeeInventory =
-    canSeeAdminItems || isRole("stores") || isPrinciple || isRole("principal");
-  const canSeePrincipalApprovals = isPrinciple || isRole("principal") || canSeeAdminItems;
+    canSeeCampusAdminItems || isRole("stores") || isPrinciple || isRole("principal");
+  const canSeePrincipalApprovals = isPrinciple || isRole("principal") || canSeeCampusAdminItems;
   const proc = procurementAccess(isRole);
   // Campus tickets are for people who use campus facilities; pure procurement desks
-  // (finance, procurement, EVP, committee) don't raise them.
+  // (finance, EVP, committee) don't raise them, while procurement_officer has full campus access.
   const canRaiseTickets = Boolean(
     user &&
     !isReadOnly &&
-    (canSeeAdminItems ||
+    !isRole("service") &&
+    (canSeeCampusAdminItems ||
       hasAny([
         "hod",
         "principal",
+        "procurement_officer",
         "faculty",
         "requester",
         "user",
@@ -231,10 +236,10 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
   const dashboardPath = getRoleDashboardPath(authCtx?.primaryRole ?? null);
   const campusNav: NavItem[] = [
     { label: "Dashboard", path: dashboardPath, icon: Home },
-    ...show(canSeeAdminItems && !isReadOnly, [
+    ...show(canSeeCampusAdminItems && !isReadOnly, [
       { label: "Add Item", path: "/add", icon: PlusSquare },
     ]),
-    ...show(canSeeAdminItems, [
+    ...show(canSeeCampusAdminItems, [
       { label: "Categories", path: "/categories", icon: List },
       { label: "Departments", path: "/departments", icon: FileText },
       { label: "Users", path: "/users", icon: Users },
@@ -247,6 +252,10 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
     ...show(canSeeViewerItems, [
       { label: "Inventory", path: "/viewer/inventory", icon: Box, prefix: true },
       { label: "Quotations", path: "/viewer/quotations", icon: ShoppingCart },
+    ]),
+    ...show(isRole("service"), [
+      { label: "My Assigned Tickets", path: "/service/tickets", icon: Wrench },
+      { label: "Profile", path: "/profile", icon: UserIcon },
     ]),
     ...show(canRaiseTickets, [
       { label: "Raise Ticket", path: "/raise-ticket", icon: Ticket },
@@ -398,7 +407,7 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
         </button>
       </li>
     );
-    if (footer) return <ul>{button(architectureItem)}</ul>;
+    if (footer) return isRole("service") && !isAdmin ? null : <ul>{button(architectureItem)}</ul>;
     return (
       <ul className="space-y-1">
         {campusNav.map(button)}
@@ -461,6 +470,7 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
                   (authCtx?.primaryRole === "procurement_executive" && "Procurement Executive") ||
                   (authCtx?.primaryRole === "stores" && "Central Stores & Gate") ||
                   (authCtx?.primaryRole === "finance" && "Finance & Accounts") ||
+                  (authCtx?.primaryRole === "service" && "Service Staff") ||
                   (authCtx?.primaryRole === "hod" && "Head of Department (HOD)") ||
                   (authCtx?.primaryRole === "librarian" && "Librarian") ||
                   (authCtx?.primaryRole === "viewer" && "Viewer / Auditor") ||

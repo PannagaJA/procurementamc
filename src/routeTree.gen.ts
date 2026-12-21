@@ -17,6 +17,7 @@ import { Route as CategoriesRouteImport } from './routes/categories'
 import { Route as DepartmentsRouteImport } from './routes/departments'
 import { Route as MyTicketsRouteImport } from './routes/my-tickets'
 import { Route as ProcureRequestRouteImport } from './routes/procure-request'
+import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as RaiseTicketRouteImport } from './routes/raise-ticket'
 import { Route as RequestQuotationRouteImport } from './routes/request-quotation'
 import { Route as UserDashboardRouteImport } from './routes/user-dashboard'
@@ -49,6 +50,7 @@ import { Route as ProcurementRfqsRouteImport } from './routes/procurement.rfqs'
 import { Route as ProcurementVendorRatingsRouteImport } from './routes/procurement.vendor-ratings'
 import { Route as ProcurementVendorsRouteImport } from './routes/procurement.vendors'
 import { Route as QuotationIdRouteImport } from './routes/quotation.$id'
+import { Route as ServiceTicketsRouteImport } from './routes/service.tickets'
 import { Route as ViewerIndexRouteImport } from './routes/viewer.index'
 import { Route as ViewerQuotationsRouteImport } from './routes/viewer.quotations'
 import { Route as HodInventoryIndexRouteImport } from './routes/hod.inventory.index'
@@ -96,6 +98,11 @@ const MyTicketsRoute = MyTicketsRouteImport.update({
 const ProcureRequestRoute = ProcureRequestRouteImport.update({
   id: '/procure-request',
   path: '/procure-request',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProfileRoute = ProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RaiseTicketRoute = RaiseTicketRouteImport.update({
@@ -259,6 +266,11 @@ const QuotationIdRoute = QuotationIdRouteImport.update({
   path: '/quotation/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ServiceTicketsRoute = ServiceTicketsRouteImport.update({
+  id: '/service/tickets',
+  path: '/service/tickets',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ViewerIndexRoute = ViewerIndexRouteImport.update({
   id: '/viewer/',
   path: '/viewer/',
@@ -309,6 +321,7 @@ export interface FileRoutesByFullPath {
   '/departments': typeof DepartmentsRoute
   '/my-tickets': typeof MyTicketsRoute
   '/procure-request': typeof ProcureRequestRoute
+  '/profile': typeof ProfileRoute
   '/raise-ticket': typeof RaiseTicketRoute
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
@@ -336,6 +349,7 @@ export interface FileRoutesByFullPath {
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
   '/quotation/$id': typeof QuotationIdRoute
+  '/service/tickets': typeof ServiceTicketsRoute
   '/viewer/quotations': typeof ViewerQuotationsRoute
   '/hod/': typeof HodIndexRoute
   '/inventory/': typeof InventoryIndexRoute
@@ -359,6 +373,7 @@ export interface FileRoutesByTo {
   '/departments': typeof DepartmentsRoute
   '/my-tickets': typeof MyTicketsRoute
   '/procure-request': typeof ProcureRequestRoute
+  '/profile': typeof ProfileRoute
   '/raise-ticket': typeof RaiseTicketRoute
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
@@ -386,6 +401,7 @@ export interface FileRoutesByTo {
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
   '/quotation/$id': typeof QuotationIdRoute
+  '/service/tickets': typeof ServiceTicketsRoute
   '/viewer/quotations': typeof ViewerQuotationsRoute
   '/hod': typeof HodIndexRoute
   '/inventory': typeof InventoryIndexRoute
@@ -410,6 +426,7 @@ export interface FileRoutesById {
   '/departments': typeof DepartmentsRoute
   '/my-tickets': typeof MyTicketsRoute
   '/procure-request': typeof ProcureRequestRoute
+  '/profile': typeof ProfileRoute
   '/raise-ticket': typeof RaiseTicketRoute
   '/request-quotation': typeof RequestQuotationRoute
   '/user-dashboard': typeof UserDashboardRoute
@@ -437,6 +454,7 @@ export interface FileRoutesById {
   '/procurement/vendor-ratings': typeof ProcurementVendorRatingsRoute
   '/procurement/vendors': typeof ProcurementVendorsRoute
   '/quotation/$id': typeof QuotationIdRoute
+  '/service/tickets': typeof ServiceTicketsRoute
   '/viewer/quotations': typeof ViewerQuotationsRoute
   '/hod/': typeof HodIndexRoute
   '/inventory/': typeof InventoryIndexRoute
@@ -462,6 +480,7 @@ export interface FileRouteTypes {
     | '/departments'
     | '/my-tickets'
     | '/procure-request'
+    | '/profile'
     | '/raise-ticket'
     | '/request-quotation'
     | '/user-dashboard'
@@ -489,6 +508,7 @@ export interface FileRouteTypes {
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
     | '/quotation/$id'
+    | '/service/tickets'
     | '/viewer/quotations'
     | '/hod/'
     | '/inventory/'
@@ -512,6 +532,7 @@ export interface FileRouteTypes {
     | '/departments'
     | '/my-tickets'
     | '/procure-request'
+    | '/profile'
     | '/raise-ticket'
     | '/request-quotation'
     | '/user-dashboard'
@@ -539,6 +560,7 @@ export interface FileRouteTypes {
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
     | '/quotation/$id'
+    | '/service/tickets'
     | '/viewer/quotations'
     | '/hod'
     | '/inventory'
@@ -562,6 +584,7 @@ export interface FileRouteTypes {
     | '/departments'
     | '/my-tickets'
     | '/procure-request'
+    | '/profile'
     | '/raise-ticket'
     | '/request-quotation'
     | '/user-dashboard'
@@ -589,6 +612,7 @@ export interface FileRouteTypes {
     | '/procurement/vendor-ratings'
     | '/procurement/vendors'
     | '/quotation/$id'
+    | '/service/tickets'
     | '/viewer/quotations'
     | '/hod/'
     | '/inventory/'
@@ -613,6 +637,7 @@ export interface RootRouteChildren {
   DepartmentsRoute: typeof DepartmentsRoute
   MyTicketsRoute: typeof MyTicketsRoute
   ProcureRequestRoute: typeof ProcureRequestRoute
+  ProfileRoute: typeof ProfileRoute
   RaiseTicketRoute: typeof RaiseTicketRoute
   RequestQuotationRoute: typeof RequestQuotationRoute
   UserDashboardRoute: typeof UserDashboardRoute
@@ -640,6 +665,7 @@ export interface RootRouteChildren {
   ProcurementVendorRatingsRoute: typeof ProcurementVendorRatingsRoute
   ProcurementVendorsRoute: typeof ProcurementVendorsRoute
   QuotationIdRoute: typeof QuotationIdRoute
+  ServiceTicketsRoute: typeof ServiceTicketsRoute
   ViewerQuotationsRoute: typeof ViewerQuotationsRoute
   HodIndexRoute: typeof HodIndexRoute
   InventoryIndexRoute: typeof InventoryIndexRoute
@@ -710,6 +736,13 @@ declare module '@tanstack/react-router' {
       path: '/procure-request'
       fullPath: '/procure-request'
       preLoaderRoute: typeof ProcureRequestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/profile': {
+      id: '/profile'
+      path: '/profile'
+      fullPath: '/profile'
+      preLoaderRoute: typeof ProfileRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/raise-ticket': {
@@ -936,6 +969,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof QuotationIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/service/tickets': {
+      id: '/service/tickets'
+      path: '/service/tickets'
+      fullPath: '/service/tickets'
+      preLoaderRoute: typeof ServiceTicketsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/viewer/': {
       id: '/viewer/'
       path: '/viewer'
@@ -1016,6 +1056,7 @@ const rootRouteChildren: RootRouteChildren = {
   DepartmentsRoute: DepartmentsRoute,
   MyTicketsRoute: MyTicketsRoute,
   ProcureRequestRoute: ProcureRequestRoute,
+  ProfileRoute: ProfileRoute,
   RaiseTicketRoute: RaiseTicketRoute,
   RequestQuotationRoute: RequestQuotationRoute,
   UserDashboardRoute: UserDashboardRoute,
@@ -1043,6 +1084,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProcurementVendorRatingsRoute: ProcurementVendorRatingsRoute,
   ProcurementVendorsRoute: ProcurementVendorsRoute,
   QuotationIdRoute: QuotationIdRoute,
+  ServiceTicketsRoute: ServiceTicketsRoute,
   ViewerQuotationsRoute: ViewerQuotationsRoute,
   HodIndexRoute: HodIndexRoute,
   InventoryIndexRoute: InventoryIndexRoute,

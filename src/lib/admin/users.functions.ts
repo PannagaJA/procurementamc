@@ -21,10 +21,10 @@ export const createAdminUser = createServerFn({ method: "POST" })
     const roles = await getCallerRoles(db, context.userId);
     const held = roles.map((r) => r.role);
 
-    if (!held.includes("admin")) {
+    if (!held.includes("admin") && !held.includes("procurement_officer")) {
       return {
         ok: false as const,
-        error: "Forbidden: Only administrators can create users.",
+        error: "Forbidden: Only administrators or procurement officers can create users.",
       };
     }
 
@@ -65,7 +65,25 @@ export const createAdminUser = createServerFn({ method: "POST" })
       console.warn("Profile upsert warning:", profileError.message);
     }
 
-    // 3. Assign role and optional department in public.user_roles
+    // 3. Resolve default department for 'service' role if none supplied
+    let resolvedDeptId = data.department_id || null;
+    if (data.role === "service" && !resolvedDeptId) {
+      const { data: existingSvcDept } = await (supabaseAdmin.from("departments") as any)
+        .select("id")
+        .ilike("name", "Service")
+        .maybeSingle();
+      if (existingSvcDept?.id) {
+        resolvedDeptId = existingSvcDept.id;
+      } else {
+        const { data: createdSvcDept } = await (supabaseAdmin.from("departments") as any)
+          .insert({ name: "Service" })
+          .select("id")
+          .single();
+        if (createdSvcDept?.id) resolvedDeptId = createdSvcDept.id;
+      }
+    }
+
+    // 4. Assign role and optional department in public.user_roles
     const roleInsertPayload: {
       user_id: string;
       role: AppRole;
@@ -73,7 +91,7 @@ export const createAdminUser = createServerFn({ method: "POST" })
     } = {
       user_id: newUserId,
       role: data.role,
-      department_id: data.department_id || null,
+      department_id: resolvedDeptId,
     };
 
     const { error: roleError } = await (supabaseAdmin.from("user_roles") as any).insert(roleInsertPayload);
@@ -93,6 +111,6 @@ export const createAdminUser = createServerFn({ method: "POST" })
       email,
       full_name: fullName,
       role: data.role,
-      department_id: data.department_id || null,
+      department_id: resolvedDeptId,
     };
   });
