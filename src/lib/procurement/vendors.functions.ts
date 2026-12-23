@@ -57,8 +57,14 @@ export const applyEmpanelment = createServerFn({ method: "POST" })
     const gst = String(data.gst_number ?? "").trim().toUpperCase();
     const pan = String(data.pan_number ?? "").trim().toUpperCase();
     const bankName = String((data.bank_details as any)?.bank_name ?? "").trim();
-    const accountNo = String((data.bank_details as any)?.account_no ?? "").trim();
-    const ifsc = String((data.bank_details as any)?.ifsc ?? "").trim().toUpperCase();
+    const accountNo = String(
+      (data.bank_details as any)?.account_no ?? (data.bank_details as any)?.account_number ?? "",
+    ).trim();
+    const ifsc = String(
+      (data.bank_details as any)?.ifsc ?? (data.bank_details as any)?.ifsc_code ?? "",
+    )
+      .trim()
+      .toUpperCase();
 
     if (!name) return { ok: false as const, error: "Vendor legal name is required." };
     if (!contactPerson) return { ok: false as const, error: "Contact person name is required." };
@@ -134,6 +140,137 @@ export const applyEmpanelment = createServerFn({ method: "POST" })
       );
     }
     return { ok: true as const, vendor };
+  });
+
+export type GstinLookupResult = {
+  gstin: string;
+  legal_name: string;
+  trade_name: string;
+  taxpayer_type: string;
+  registration_date: string;
+  address: string;
+  status: string;
+  pan_number: string;
+};
+
+function formatPradrAddress(pradr: any): string {
+  if (!pradr) return "";
+  if (typeof pradr === "string") return pradr.trim();
+  const a = pradr.addr ?? pradr;
+  if (typeof a === "string") return a.trim();
+  const parts = [a.bno, a.flno, a.bnm, a.st, a.loc, a.dst, a.stcd]
+    .map((v) => String(v ?? "").trim())
+    .filter(Boolean);
+  const base = parts.join(", ");
+  const pin = String(a.pncd ?? "").trim();
+  if (base && pin) return `${base} — ${pin}`;
+  return base || pin;
+}
+
+export const fetchGstinDetails = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { gstin: string }) => input)
+  .handler(async ({ data }) => {
+    const gstin = String(data?.gstin ?? "")
+      .trim()
+      .toUpperCase();
+
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
+      return {
+        ok: false as const,
+        code: "INVALID_GSTIN" as const,
+        error: "Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5).",
+      };
+    }
+
+    const apiKey = process.env.GSTIN_API_KEY?.trim();
+    if (!apiKey) {
+      return {
+        ok: false as const,
+        code: "MISSING_API_KEY" as const,
+        error:
+          "GSTIN API key is not configured on the server (GSTIN_API_KEY). You can still enter the details manually.",
+      };
+    }
+
+    const baseUrl = (process.env.GSTIN_API_BASE_URL || "https://www.gstinapi.in").replace(
+      /\/+$/,
+      "",
+    );
+
+    try {
+      const response = await fetch(`${baseUrl}/v1/gstin/${encodeURIComponent(gstin)}`, {
+        method: "GET",
+        headers: {
+          "x-api-key": apiKey,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const raw = await response.json().catch(() => null);
+      if (!response.ok || !raw || raw.success === false || raw.error) {
+        const msg =
+          raw?.message ||
+          raw?.error?.message ||
+          (typeof raw?.error === "string" ? raw.error : null) ||
+          `GSTIN lookup failed (HTTP ${response.status}).`;
+        return {
+          ok: false as const,
+          code: "FETCH_FAILED" as const,
+          error: `${msg} You can enter the vendor details manually.`,
+        };
+      }
+
+      const payload = raw.data ?? raw.result ?? raw;
+      const legalName = String(
+        payload.legal_name ?? payload.legalName ?? payload.lgnm ?? "",
+      ).trim();
+      const tradeName = String(
+        payload.trade_name ?? payload.tradeName ?? payload.tradeNam ?? "",
+      ).trim();
+      const taxpayerType = String(
+        payload.taxpayer_type ?? payload.taxpayerType ?? payload.dty ?? "",
+      ).trim();
+      const registrationDate = String(
+        payload.registration_date ?? payload.registrationDate ?? payload.rgdt ?? "",
+      ).trim();
+      const address = String(
+        payload.address ??
+          payload.registered_address ??
+          formatPradrAddress(payload.pradr ?? payload.principal_address) ??
+          "",
+      ).trim();
+      const status = String(payload.status ?? payload.sts ?? "").trim();
+
+      if (!legalName && !tradeName && !address) {
+        return {
+          ok: false as const,
+          code: "EMPTY_RESPONSE" as const,
+          error:
+            "GSTIN API returned no company details for this number. Please enter the details manually.",
+        };
+      }
+
+      const details: GstinLookupResult = {
+        gstin,
+        legal_name: legalName || tradeName,
+        trade_name: tradeName,
+        taxpayer_type: taxpayerType,
+        registration_date: registrationDate,
+        address,
+        status,
+        pan_number: gstin.slice(2, 12),
+      };
+
+      return { ok: true as const, details };
+    } catch (err: any) {
+      return {
+        ok: false as const,
+        code: "NETWORK_ERROR" as const,
+        error: `${err?.message || "Could not reach GSTIN verification service."} You can enter the details manually.`,
+      };
+    }
   });
 
 export const evaluateVendor = createServerFn({ method: "POST" })

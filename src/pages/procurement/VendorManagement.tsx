@@ -47,7 +47,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  applyEmpanelment,
   evaluateVendor,
   approveEmpanelment,
   rejectEmpanelment,
@@ -57,6 +56,7 @@ import {
   updateVendorContact,
   getVendorHistory,
 } from "@/lib/procurement/vendors.functions";
+import { VendorRegistrationForm } from "@/components/procurement/VendorRegistrationForm";
 import { useAuth } from "@/lib/auth";
 import { PaginationControls } from "@/components/PaginationControls";
 import { usePagedList } from "@/hooks/use-paged-list";
@@ -88,18 +88,6 @@ export default function VendorManagement() {
   const [editPhone, setEditPhone] = useState("");
   const [isUpdatingContact, setIsUpdatingContact] = useState(false);
   const [confirmContactOpen, setConfirmContactOpen] = useState(false);
-
-  // Apply Form State
-  const [name, setName] = useState("");
-  const [contactPerson, setContactPerson] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState("");
-  const [gstNumber, setGstNumber] = useState("");
-  const [panNumber, setPanNumber] = useState("");
-  const [accountNo, setAccountNo] = useState("");
-  const [ifsc, setIfsc] = useState("");
-  const [bankName, setBankName] = useState("");
 
   // Evaluation Form State
   const [evaluatingVendorId, setEvaluatingVendorId] = useState<string>("");
@@ -162,162 +150,6 @@ export default function VendorManagement() {
   useEffect(() => {
     loadVendors();
   }, []);
-
-  const handleApply = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    // Comprehensive mandatory field validation
-    if (!name.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Vendor Legal Name is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!contactPerson.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Contact Person name is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email.trim() || !emailPattern.test(email.trim())) {
-      toast({
-        title: "Validation Error",
-        description: "A valid Email Address is required (e.g. contact@vendor.com).",
-        variant: "destructive",
-      });
-      return;
-    }
-    const cleanPhone = phone.trim().replace(/[\s-]/g, "");
-    if (!cleanPhone || !/^\+?[0-9]{10,15}$/.test(cleanPhone)) {
-      toast({
-        title: "Validation Error",
-        description: "A valid 10-digit Phone/Mobile number is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!address.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Registered Address is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    const cleanGst = gstNumber.trim().toUpperCase();
-    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGst)) {
-      toast({
-        title: "Validation Error",
-        description: "A valid 15-character GSTIN is required (e.g. 29ABCDE1234F1Z5).",
-        variant: "destructive",
-      });
-      return;
-    }
-    const cleanPan = panNumber.trim().toUpperCase();
-    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
-      toast({
-        title: "Validation Error",
-        description: "A valid 10-character PAN number is required (e.g. ABCDE1234F).",
-        variant: "destructive",
-      });
-      return;
-    }
-    const duplicatePan = vendors.find(
-      (v) => String(v.pan_number || "").trim().toUpperCase() === cleanPan,
-    );
-    if (duplicatePan) {
-      toast({
-        title: "Duplicate PAN Number",
-        description: `Vendor with this PAN (${cleanPan}) already exists (${duplicatePan.name}).`,
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!bankName.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Bank Name is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!/^[0-9]{6,20}$/.test(accountNo.trim())) {
-      toast({
-        title: "Validation Error",
-        description: "A valid Bank Account Number (6–20 digits) is required.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc.trim().toUpperCase())) {
-      toast({
-        title: "Validation Error",
-        description: "A valid 11-character Bank IFSC code is required (e.g. HDFC0001234).",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    try {
-      setIsLoading(true);
-      const res = await applyEmpanelment({
-        data: {
-          name: name.trim(),
-          contact_person: contactPerson.trim(),
-          email: email.trim().toLowerCase(),
-          phone: cleanPhone,
-          registered_address: address.trim(),
-          gst_number: gstNumber.trim().toUpperCase(),
-          pan_number: panNumber.trim().toUpperCase(),
-          bank_details: {
-            account_number: accountNo.trim(),
-            ifsc_code: ifsc.trim().toUpperCase(),
-            bank_name: bankName.trim(),
-            contact_person: contactPerson.trim(),
-            email: email.trim().toLowerCase(),
-            phone: cleanPhone,
-          },
-        },
-      });
-
-      if (!res.ok) {
-        toast({
-          title: "Application Failed",
-          description: (res as any).error || "Server rejected application",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      toast({
-        title: "Vendor Application Submitted!",
-        description: `Vendor "${res.vendor.name}" registered in 'applied' status. Proceed to Evaluation.`,
-      });
-
-      setName("");
-      setContactPerson("");
-      setEmail("");
-      setPhone("");
-      setAddress("");
-      setGstNumber("");
-      setPanNumber("");
-      setAccountNo("");
-      setIfsc("");
-      setBankName("");
-
-      await loadVendors();
-      setActiveTab("evaluate");
-    } catch (err: any) {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const handleEvaluate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -712,168 +544,13 @@ export default function VendorManagement() {
 
           {/* TAB 1: APPLICATION */}
           <TabsContent value="apply">
-            <Card className="shadow-sm border-slate-200 dark:border-slate-800">
-              <CardHeader>
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-blue-600" /> Vendor Registration & Registration
-                  Details
-                </CardTitle>
-                <CardDescription>
-                  Capture vendor statutory identifiers, GST/PAN compliance, and verified bank
-                  details.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={handleApply} className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="vname">
-                        Vendor Legal Name <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vname"
-                        placeholder="e.g. Apex Scientific Instruments Ltd."
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="vcontact">
-                        Contact Person Name <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vcontact"
-                        placeholder="e.g. Rajesh Kumar (Key Account Manager)"
-                        value={contactPerson}
-                        onChange={(e) => setContactPerson(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="vemail">
-                        Official Email Address <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vemail"
-                        type="email"
-                        placeholder="e.g. sales@apexinstruments.com"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="vphone">
-                        WhatsApp / Mobile Number <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vphone"
-                        type="tel"
-                        placeholder="e.g. +91 9876543210"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2 md:col-span-2">
-                      <Label htmlFor="vaddress">
-                        Registered Office Address <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vaddress"
-                        placeholder="Plot No, Industrial Area, Street, City, State, PIN"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="vgst">
-                        GSTIN Number <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vgst"
-                        placeholder="29AAAAA0000A1Z5 (15 characters)"
-                        value={gstNumber}
-                        onChange={(e) => setGstNumber(e.target.value.toUpperCase())}
-                        maxLength={15}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="vpan">
-                        PAN Number <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="vpan"
-                        placeholder="AAAAA0000A (10 characters)"
-                        value={panNumber}
-                        onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
-                        maxLength={10}
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200 mb-3">
-                      Bank Remittance Details
-                    </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="vbank">
-                          Bank Name <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          id="vbank"
-                          placeholder="e.g. State Bank of India"
-                          value={bankName}
-                          onChange={(e) => setBankName(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="vacc">
-                          Account Number <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          id="vacc"
-                          placeholder="e.g. 987654321012"
-                          value={accountNo}
-                          onChange={(e) => setAccountNo(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="vifsc">
-                          IFSC Code <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          id="vifsc"
-                          placeholder="SBIN0001234 (11 characters)"
-                          value={ifsc}
-                          onChange={(e) => setIfsc(e.target.value.toUpperCase())}
-                          maxLength={11}
-                          required
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-4 flex justify-end">
-                    <Button
-                      type="submit"
-                      size="lg"
-                      disabled={isLoading}
-                      className="font-semibold shadow-md"
-                    >
-                      {isLoading ? "Submitting Application..." : "Submit Vendor Application"}
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
+            <VendorRegistrationForm
+              existingVendors={vendors}
+              onSuccess={async () => {
+                await loadVendors();
+                setActiveTab("evaluate");
+              }}
+            />
           </TabsContent>
 
           {/* TAB 2: TECHNICAL EVALUATION */}
