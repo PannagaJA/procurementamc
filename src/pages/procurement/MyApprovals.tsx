@@ -11,6 +11,7 @@ import {
   extractSpecialCaseJustification,
   isSpecialCaseRfq,
 } from "@/lib/procurement/specialCase";
+import { evaluatePrOverrun, getLineScoreBadges } from "@/lib/procurement/csScoring";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -693,6 +694,17 @@ export default function MyApprovals() {
                               Special Case (&lt;3 Quotes)
                             </Badge>
                           )}
+                          {(() => {
+                            const overrun = evaluatePrOverrun(
+                              cs.rfqs?.purchase_requisitions?.estimated_value,
+                              cs.recommended_total,
+                            );
+                            return overrun.hasOverrun ? (
+                              <Badge className="text-xs bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-100 dark:bg-rose-950 dark:text-rose-300">
+                                Overrun +₹{overrun.overrunAmount.toLocaleString("en-IN")} (+{overrun.overrunPct}%)
+                              </Badge>
+                            ) : null;
+                          })()}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           Recommended Vendor:{" "}
@@ -727,12 +739,101 @@ export default function MyApprovals() {
                           {cs.non_lowest_rationale}
                         </div>
                       )}
+                      {(() => {
+                        const overrun = evaluatePrOverrun(
+                          cs.rfqs?.purchase_requisitions?.estimated_value,
+                          cs.recommended_total,
+                        );
+                        if (!overrun.hasOverrun && !cs.price_reasonableness_notes) return null;
+                        return (
+                          <div className="p-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 rounded text-rose-900 dark:text-rose-200 space-y-0.5">
+                            {overrun.hasOverrun && (
+                              <div>
+                                <span className="font-semibold">PR Estimate Overrun: </span>
+                                Quote ₹{overrun.recommendedTotal.toLocaleString("en-IN")} vs PR Estimate ₹{overrun.prEstimate.toLocaleString("en-IN")} (+₹{overrun.overrunAmount.toLocaleString("en-IN")} / +{overrun.overrunPct}%)
+                              </div>
+                            )}
+                            {cs.price_reasonableness_notes && (
+                              <div>
+                                <span className="font-semibold">Overrun / Price Reasonableness: </span>
+                                {cs.price_reasonableness_notes}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {extractSpecialCaseJustification(cs.rfqs?.notes) && (
                         <div className="p-2 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 rounded text-amber-900 dark:text-amber-200">
                           <span className="font-semibold">Special Case Justification: </span>
                           {extractSpecialCaseJustification(cs.rfqs?.notes)}
                         </div>
                       )}
+                      {cs.cs_line_scores && cs.cs_line_scores.length > 0 && (() => {
+                        const sortedLines = [...cs.cs_line_scores].sort(
+                          (a: any, b: any) =>
+                            (Number(a.rank) || 999) - (Number(b.rank) || 999) ||
+                            Number(b.total_score || 0) - Number(a.total_score || 0),
+                        );
+                        const { l1VendorId, bestValueVendorId } = getLineScoreBadges(sortedLines);
+                        return (
+                          <div className="overflow-x-auto border rounded-lg">
+                            <table className="w-full text-[11px] text-left">
+                              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                <tr>
+                                  <th className="p-1.5">Rank</th>
+                                  <th className="p-1.5">Vendor</th>
+                                  <th className="p-1.5 text-right">Quoted</th>
+                                  <th className="p-1.5 text-center">Scores (P/T/D/W)</th>
+                                  <th className="p-1.5 text-right">Total</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y">
+                                {sortedLines.map((ls: any, idx: number) => (
+                                  <tr
+                                    key={ls.id}
+                                    className={
+                                      ls.vendor_id === cs.recommended_vendor_id
+                                        ? "bg-emerald-50/50 dark:bg-emerald-950/20 font-medium"
+                                        : ""
+                                    }
+                                  >
+                                    <td className="p-1.5 font-mono">#{ls.rank || idx + 1}</td>
+                                    <td className="p-1.5">
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <span>{ls.vendors?.name || "Vendor"}</span>
+                                        {ls.vendor_id === l1VendorId && (
+                                          <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-300">
+                                            L1
+                                          </Badge>
+                                        )}
+                                        {ls.vendor_id === bestValueVendorId && (
+                                          <Badge variant="outline" className="text-[10px] bg-purple-50 text-purple-700 border-purple-300">
+                                            Best Value (#1)
+                                          </Badge>
+                                        )}
+                                        {ls.vendor_id === cs.recommended_vendor_id && (
+                                          <Badge className="text-[10px] bg-emerald-600 text-white">
+                                            Recommended
+                                          </Badge>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="p-1.5 text-right font-mono">
+                                      ₹{Number(ls.quoted_total || 0).toLocaleString("en-IN")}
+                                    </td>
+                                    <td className="p-1.5 text-center font-mono text-slate-500">
+                                      {ls.price_score ?? "-"}/{ls.technical_score ?? "-"}/{ls.delivery_score ?? "-"}/{ls.warranty_score ?? "-"}
+                                    </td>
+                                    <td className="p-1.5 text-right font-semibold">
+                                      {ls.total_score ?? "-"}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()}
                       <div className="p-2 bg-slate-50 dark:bg-slate-900 rounded text-slate-500">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
                           Routing Rule:{" "}

@@ -35,6 +35,7 @@ export function procurementAccess(has: HasRole) {
         "procurement_executive",
         "finance",
         "stores",
+        "security",
         "viewer",
       ]),
     approvals:
@@ -62,7 +63,7 @@ export function procurementAccess(has: HasRole) {
         "director_admin_finance",
       ]),
     pos: admin || any(["procurement_officer", "procurement_executive", "stores", "finance"]),
-    grns: admin || any(["stores", "hod", "finance"]),
+    grns: admin || any(["stores", "security", "hod", "finance"]),
     invoices: admin || any(["finance"]),
     emergency:
       pr ||

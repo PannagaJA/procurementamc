@@ -537,21 +537,21 @@ export default function GrnManagement() {
           </div>
 
           <div className="flex items-center gap-2">
+            {(auth.hasRole("admin") || auth.hasRole("stores") || auth.hasRole("security")) && (
+              <Button
+                onClick={() => setDeliveryOpen(true)}
+                className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
+              >
+                <Truck className="w-4 h-4 text-white" /> Record Challan
+              </Button>
+            )}
             {(auth.hasRole("admin") || auth.hasRole("stores")) && (
-              <>
-                <Button
-                  onClick={() => setDeliveryOpen(true)}
-                  className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
-                >
-                  <Truck className="w-4 h-4 text-white" /> Record Challan
-                </Button>
-                <Button
-                  onClick={() => setGrnOpen(true)}
-                  className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
-                >
-                  <PlusCircle className="w-4 h-4" /> Create GRN
-                </Button>
-              </>
+              <Button
+                onClick={() => setGrnOpen(true)}
+                className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
+              >
+                <PlusCircle className="w-4 h-4" /> Create GRN
+              </Button>
             )}
           </div>
         </div>
@@ -597,7 +597,7 @@ export default function GrnManagement() {
                     {c.received_at ? new Date(c.received_at).toLocaleString() : "Just now"}
                   </p>
                 </div>
-                {(auth.hasRole("admin") || auth.hasRole("stores")) && (
+                {(auth.hasRole("admin") || auth.hasRole("stores") || auth.hasRole("security")) && (
                   <div className="flex items-center gap-2 shrink-0">
                     <Button
                       size="sm"
@@ -609,6 +609,7 @@ export default function GrnManagement() {
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Dismiss
                     </Button>
+                    {(auth.hasRole("admin") || auth.hasRole("stores")) && (
                     <Button
                       size="sm"
                       className="text-xs bg-[#0B1437] hover:bg-[#111f54] text-white gap-1.5 rounded-full font-semibold"
@@ -620,6 +621,7 @@ export default function GrnManagement() {
                     >
                       <PlusCircle className="w-3.5 h-3.5" /> Create GRN
                     </Button>
+                    )}
                   </div>
                 )}
               </Card>
@@ -727,7 +729,9 @@ export default function GrnManagement() {
                             <div className="flex items-center gap-2">
                               {/* Security Check button if not done */}
                               {!isSecurityDone &&
-                                (auth.hasRole("admin") || auth.hasRole("stores")) && (
+                                (auth.hasRole("admin") ||
+                                  auth.hasRole("stores") ||
+                                  auth.hasRole("security")) && (
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -738,12 +742,10 @@ export default function GrnManagement() {
                                   </Button>
                                 )}
 
-                              {/* Technical Inspection button if required and pending */}
+                              {/* Technical Inspection button if required and pending (User Dept HOD or Admin only) */}
                               {grn.requires_technical_inspection &&
                                 !isTechDone &&
-                                (auth.hasRole("admin") ||
-                                  auth.hasRole("hod") ||
-                                  auth.hasRole("stores")) && (
+                                (auth.hasRole("admin") || auth.hasRole("hod")) && (
                                   <Button
                                     size="sm"
                                     className="text-xs bg-[#0B1437] hover:bg-[#111f54] text-white gap-1.5 rounded-full"
@@ -1135,16 +1137,33 @@ export default function GrnManagement() {
                 </div>
               </div>
 
-              <div className="flex items-center space-x-2 pt-1">
-                <Checkbox
-                  id="tech-insp"
-                  checked={requiresTechInspection}
-                  onCheckedChange={(c) => setRequiresTechInspection(!!c)}
-                />
-                <Label htmlFor="tech-insp" className="text-xs cursor-pointer">
-                  Requires Technical Inspection Sign-off by User Department
-                </Label>
-              </div>
+              {(() => {
+                const selectedPo = issuedPos.find((p: any) => p.id === grnPoId);
+                const poCat = String(selectedPo?.purchase_requisitions?.category || "").toLowerCase();
+                const isMandatoryTech = ["equipment_asset", "academic_research", "software"].includes(
+                  poCat,
+                );
+                return (
+                  <div className="flex items-center space-x-2 pt-1">
+                    <Checkbox
+                      id="tech-insp"
+                      checked={isMandatoryTech ? true : requiresTechInspection}
+                      disabled={isMandatoryTech}
+                      onCheckedChange={(c) => {
+                        if (!isMandatoryTech) setRequiresTechInspection(!!c);
+                      }}
+                    />
+                    <Label htmlFor="tech-insp" className="text-xs cursor-pointer">
+                      Requires Technical Inspection Sign-off by User Department
+                      {isMandatoryTech && (
+                        <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-medium">
+                          (Mandatory for Equipment / Research / Software)
+                        </span>
+                      )}
+                    </Label>
+                  </div>
+                );
+              })()}
 
               {/* Line Items */}
               {grnLines.map((line, idx) => (

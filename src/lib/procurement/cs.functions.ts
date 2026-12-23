@@ -8,6 +8,13 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { roleLabel } from "@/lib/procurement/labels";
+import {
+  buildBestValueRationale,
+  evaluatePrOverrun,
+  scoreComparativeVendors,
+  type EvaluationMode,
+  type ScoringWeights,
+} from "@/lib/procurement/csScoring";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 export type LineScoreInput = {
@@ -30,6 +37,9 @@ export type PrepareCsInput = {
   negotiation_notes?: string | null;
   price_reasonableness_notes?: string | null;
   line_scores?: LineScoreInput[];
+  evaluation_mode?: EvaluationMode;
+  weights?: Partial<ScoringWeights>;
+  technical_scores?: Record<string, number>;
   special_case?: boolean;
   special_case_justification?: string | null;
 };
@@ -111,16 +121,31 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     if (qErr) return { ok: false as const, error: qErr.message, code: "quotes_lookup_failed" };
 
     // Group quotes by vendor
-    const vendorMap = new Map<string, { total: number; compliant: boolean; lines: any[] }>();
+    const vendorMap = new Map<
+      string,
+      { total: number; compliant: boolean; deliveryDays: number; warrantyMonths: number; lines: any[] }
+    >();
     for (const q of quotes ?? []) {
       const vId = q.vendor_id;
       if (!vendorMap.has(vId)) {
-        vendorMap.set(vId, { total: 0, compliant: true, lines: [] });
+        vendorMap.set(vId, {
+          total: 0,
+          compliant: true,
+          deliveryDays: Number(q.delivery_days) || 7,
+          warrantyMonths: Number(q.warranty_months) || 12,
+          lines: [],
+        });
       }
       const entry = vendorMap.get(vId)!;
       entry.total += Number(q.total_price || 0);
       if (q.meets_technical_spec === false) {
         entry.compliant = false;
+      }
+      if (q.delivery_days) {
+        entry.deliveryDays = Math.max(entry.deliveryDays, Number(q.delivery_days));
+      }
+      if (q.warranty_months !== null && q.warranty_months !== undefined) {
+        entry.warrantyMonths = Math.max(entry.warrantyMonths, Number(q.warranty_months));
       }
       entry.lines.push(q);
     }
@@ -169,9 +194,34 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     const isLowest = lowestVendorId === data.recommended_vendor_id;
     const effectiveIsLowest = data.is_lowest_price && isLowest;
 
-    // 4. Enforce non_lowest_rationale rule (§7.2)
-    if (!effectiveIsLowest) {
-      if (!data.non_lowest_rationale || !data.non_lowest_rationale.trim()) {
+    // 3b. Compute weighted Value-for-Money / L1 scores server-side
+    const scoringResult = scoreComparativeVendors(
+      Array.from(vendorMap.entries()).map(([vId, val]) => ({
+        vendor_id: vId,
+        quoted_total: val.total,
+        meets_tech_spec: val.compliant,
+        delivery_days: val.deliveryDays,
+        warranty_months: val.warrantyMonths,
+        technical_score: data.technical_scores?.[vId],
+      })),
+      {
+        mode: "weighted",
+        weights: data.weights,
+      },
+    );
+
+    // 4. Enforce non_lowest_rationale rule (§7.2):
+    //    If Best Value (#1) is chosen, auto-generate objective score rationale when not manually overridden.
+    let resolvedNonLowestRationale = data.non_lowest_rationale?.trim() || "";
+    if (!effectiveIsLowest && !resolvedNonLowestRationale) {
+      if (data.recommended_vendor_id === scoringResult.bestValueVendorId) {
+        resolvedNonLowestRationale = buildBestValueRationale(
+          scoringResult.vendors,
+          scoringResult.bestValueVendorId,
+          scoringResult.l1VendorId,
+        );
+      }
+      if (!resolvedNonLowestRationale) {
         return {
           ok: false as const,
           error: `Explain why you are recommending a vendor other than the lowest bidder.`,
@@ -184,16 +234,16 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     const recVendorData = vendorMap.get(data.recommended_vendor_id);
     const recTotal = recVendorData ? recVendorData.total : Number(pr.estimated_value) || 0;
 
-    const prEstValue = Number(pr.estimated_value) || 0;
-    if (prEstValue > 0 && recTotal > prEstValue) {
+    const overrun = evaluatePrOverrun(pr.estimated_value, recTotal);
+    if (overrun.hasOverrun && (!data.price_reasonableness_notes || !data.price_reasonableness_notes.trim())) {
       return {
         ok: false as const,
-        error: `Recommended quotation (₹${recTotal.toLocaleString("en-IN")}) exceeds approved PR estimate (₹${prEstValue.toLocaleString("en-IN")}). A Comparative Statement cannot be created. If needed, please raise an appropriate Purchase Requisition next time.`,
-        code: "pr_estimate_exceeded",
+        error: `Recommended quotation (₹${recTotal.toLocaleString("en-IN")}) exceeds approved PR estimate (₹${overrun.prEstimate.toLocaleString("en-IN")}) by ₹${overrun.overrunAmount.toLocaleString("en-IN")} (+${overrun.overrunPct}%). Enter Price Reasonableness / Overrun Justification to route for approval.`,
+        code: "overrun_justification_required",
       };
     }
 
-    // 6. Authority Matrix routing for CS approval
+    // 6. Authority Matrix routing for CS approval (escalate on cost overrun per SOP)
     const canonicalCat = normalizeCategory(pr.category);
     const { data: rules } = await supabaseAdmin.from("approval_matrix_rules").select("*").eq("active", true);
     const { fetchMonthlySpendBreakdown } = await import("@/lib/procurement/authorityMatrix");
@@ -202,23 +252,29 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     const resolved = resolveApprover(canonicalCat, recTotal, spendContext, rules ?? []);
 
     // The Purchase Committee evaluates comparative statements (SOP §8.4), or a higher authority
-    // when the value needs one; and whoever prepared it can't be the one to approve it.
+    // when the value or cost overrun (>10%) needs one; and whoever prepared it can't approve it.
     const { atLeastRole } = await import("@/lib/procurement/separation");
     const { independentRole } = await import("@/server/procurement/separation");
     const { roleLabel } = await import("@/lib/procurement/labels");
-    const committeeOrAbove = atLeastRole(resolved.role, "purchase_committee");
+    const minRoleForCs = overrun.requiresExecutiveEscalation
+      ? "evp"
+      : "purchase_committee";
+    const committeeOrAbove = atLeastRole(resolved.role, minRoleForCs);
     const csRole = await independentRole(supabaseAdmin as any, {
       actorId: context.userId,
       departmentId: pr.department_id ?? null,
       role: committeeOrAbove,
     });
+    const overrunNote = overrun.hasOverrun
+      ? ` Cost Overrun: ₹${recTotal.toLocaleString("en-IN")} vs PR estimate ₹${overrun.prEstimate.toLocaleString("en-IN")} (+₹${overrun.overrunAmount.toLocaleString("en-IN")} / +${overrun.overrunPct}%).`
+      : "";
     const csReason =
-      csRole === resolved.role
+      (csRole === resolved.role
         ? resolved.reason
         : `${resolved.reason} Comparative statements are approved by the ${roleLabel(csRole)}` +
           (csRole !== committeeOrAbove
             ? ` because the preparer holds the ${roleLabel(committeeOrAbove)} role.`
-            : ".");
+            : ".")) + overrunNote;
 
     // 7. Insert or update Comparative Statement
     const { data: existingCs } = await supabaseAdmin
@@ -258,7 +314,7 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
       recommended_vendor_id: data.recommended_vendor_id,
       recommended_total: recTotal,
       is_lowest_price: effectiveIsLowest,
-      non_lowest_rationale: effectiveIsLowest ? null : data.non_lowest_rationale?.trim(),
+      non_lowest_rationale: effectiveIsLowest ? null : resolvedNonLowestRationale,
       status: "submitted",
       current_approver_role: csRole,
       routing_reason: csReason,
@@ -288,20 +344,20 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
 
     if (csErr) return { ok: false as const, error: csErr.message, code: "insert_cs_failed" };
 
-    // 8. Save Line Scores
-    if (data.line_scores && data.line_scores.length > 0) {
+    // 8. Save Server-Computed Line Scores (Weighted Value-for-Money / L1)
+    if (scoringResult.vendors.length > 0) {
       await supabaseAdmin.from("cs_line_scores").delete().eq("cs_id", cs.id);
-      const scoreRows = data.line_scores.map((ls) => ({
+      const scoreRows = scoringResult.vendors.map((sv) => ({
         cs_id: cs.id,
-        vendor_id: ls.vendor_id,
-        quoted_total: Number(ls.quoted_total) || 0,
-        price_score: Number(ls.price_score) || 0,
-        technical_score: Number(ls.technical_score) || 0,
-        delivery_score: Number(ls.delivery_score) || 0,
-        warranty_score: Number(ls.warranty_score) || 0,
-        total_score: Number(ls.total_score) || 0,
-        rank: Number(ls.rank) || null,
-        notes: ls.notes ?? null,
+        vendor_id: sv.vendor_id,
+        quoted_total: sv.quoted_total,
+        price_score: sv.price_score,
+        technical_score: sv.technical_score,
+        delivery_score: sv.delivery_score,
+        warranty_score: sv.warranty_score,
+        total_score: sv.total_score,
+        rank: sv.rank,
+        notes: sv.notes,
       }));
       await supabaseAdmin.from("cs_line_scores").insert(scoreRows);
     }

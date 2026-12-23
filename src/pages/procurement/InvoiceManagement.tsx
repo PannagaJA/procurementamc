@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { DatePicker } from "@/components/ui/date-picker";
 import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
 import { buildInvoiceSteps } from "@/lib/procurement/lifecycleProgress";
 import {
@@ -36,7 +37,12 @@ import {
   approveInvoice,
   recordPayment,
   listInvoices,
+  uploadInvoiceDocument,
 } from "@/lib/procurement/invoice.functions";
+import {
+  validateInvoiceFileMeta,
+  validateInvoiceSubmission,
+} from "@/lib/procurement/invoiceValidation";
 import { listPurchaseOrders } from "@/lib/procurement/po.functions";
 import { listGrns } from "@/lib/procurement/grn.functions";
 import {
@@ -52,6 +58,8 @@ import {
   DollarSign,
   ArrowRight,
   Database,
+  Upload,
+  ExternalLink,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { GlAccountingModal } from "@/components/procurement/GlAccountingModal";
@@ -74,8 +82,14 @@ export default function InvoiceManagement() {
   const [selectedPoId, setSelectedPoId] = useState("");
   const [selectedGrnId, setSelectedGrnId] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [vendorGstin, setVendorGstin] = useState("");
   const [invoiceAmount, setInvoiceAmount] = useState<number | "">(0);
+  const [tdsAmount, setTdsAmount] = useState<number | "">(0);
+  const [advanceAdjusted, setAdvanceAdjusted] = useState<number | "">(0);
+  const [invoiceCopyUrl, setInvoiceCopyUrl] = useState("");
+  const [invoiceCopyName, setInvoiceCopyName] = useState("");
+  const [uploadingInvoiceCopy, setUploadingInvoiceCopy] = useState(false);
   const [isServicePo, setIsServicePo] = useState(false);
   const [serviceCertUrl, setServiceCertUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -152,11 +166,67 @@ export default function InvoiceManagement() {
   const [confirmInvoiceOpen, setConfirmInvoiceOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
 
+  const handleInvoiceFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const metaCheck = validateInvoiceFileMeta(file);
+    if (!metaCheck.ok) {
+      toast({ title: "Invalid File", description: metaCheck.error, variant: "destructive" });
+      e.target.value = "";
+      return;
+    }
+    setUploadingInvoiceCopy(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read file."));
+        reader.readAsDataURL(file);
+      });
+      const res = await (uploadInvoiceDocument as any)({
+        data: {
+          fileName: file.name,
+          mimeType: file.type || "application/pdf",
+          base64Data,
+        },
+      });
+      if (!res?.ok) {
+        toast({ title: "Upload Failed", description: res?.error || "Could not upload file.", variant: "destructive" });
+        return;
+      }
+      setInvoiceCopyUrl(res.url);
+      setInvoiceCopyName(file.name);
+      toast({ title: "Invoice Copy Uploaded", description: `${file.name} attached.` });
+    } catch (err: any) {
+      toast({ title: "Upload Error", description: err.message, variant: "destructive" });
+    } finally {
+      setUploadingInvoiceCopy(false);
+    }
+  };
+
   const handleSubmitInvoice = async () => {
-    if (!selectedPoId || !invoiceNumber.trim() || Number(invoiceAmount) <= 0) {
+    if (!selectedPoId) {
       toast({
         title: "Validation Error",
-        description: "Please complete all required fields.",
+        description: "Select an issued Purchase Order.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const check = validateInvoiceSubmission({
+      invoiceNumber,
+      invoiceDate,
+      vendorGstin,
+      invoiceAmount: Number(invoiceAmount || 0),
+      tdsAmount: Number(tdsAmount || 0),
+      advanceAdjusted: Number(advanceAdjusted || 0),
+      invoiceCopyUrl,
+      requireAttachment: !revisionOf,
+    });
+    if (!check.ok) {
+      toast({
+        title: "Validation Error",
+        description: check.error,
         variant: "destructive",
       });
       return;
@@ -169,9 +239,18 @@ export default function InvoiceManagement() {
           po_id: selectedPoId,
           grn_id: isServicePo ? null : selectedGrnId || null,
           invoice_number: invoiceNumber,
+          invoice_date: check.invoiceDate,
           invoice_amount: Number(invoiceAmount || 0),
+          tds_amount: check.tdsAmount,
+          advance_adjusted: check.advanceAdjusted,
+          invoice_copy_url: invoiceCopyUrl || null,
           gst_details_json: {
-            gstin: vendorGstin.trim(),
+            gstin: check.gstin,
+            invoice_date: check.invoiceDate,
+            tds_amount: check.tdsAmount,
+            advance_adjusted: check.advanceAdjusted,
+            net_payable: check.netPayable,
+            invoice_copy_url: invoiceCopyUrl || null,
           },
           is_service_po: isServicePo,
           service_completion_cert_url: serviceCertUrl || null,
@@ -204,7 +283,12 @@ export default function InvoiceManagement() {
       setSubmitOpen(false);
       setRevisionOf(null);
       setInvoiceNumber("");
+      setInvoiceDate(new Date().toISOString().slice(0, 10));
       setVendorGstin("");
+      setTdsAmount(0);
+      setAdvanceAdjusted(0);
+      setInvoiceCopyUrl("");
+      setInvoiceCopyName("");
       loadData();
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -253,7 +337,9 @@ export default function InvoiceManagement() {
 
   const handleOpenPay = (inv: any) => {
     setActiveInvoice(inv);
-    setPayAmount(Number(inv.approved_amount ?? inv.invoice_amount ?? 0));
+    setPayAmount(
+      Number(inv.gst_details_json?.net_payable ?? inv.approved_amount ?? inv.invoice_amount ?? 0),
+    );
     setExternalRef(`UTR-${Date.now().toString().slice(-8)}`);
     const poNum = inv.purchase_orders?.po_number || "";
     setPaymentRemarks(
@@ -532,6 +618,46 @@ export default function InvoiceManagement() {
                                     {gstin}
                                   </strong>
                                 </span>
+                                {inv.gst_details_json?.invoice_date && (
+                                  <>
+                                    <span>•</span>
+                                    <span>
+                                      Date:{" "}
+                                      <strong className="font-mono text-slate-700 dark:text-slate-300">
+                                        {inv.gst_details_json.invoice_date}
+                                      </strong>
+                                    </span>
+                                  </>
+                                )}
+                                {(Number(inv.gst_details_json?.tds_amount || 0) > 0 ||
+                                  Number(inv.gst_details_json?.advance_adjusted || 0) > 0) && (
+                                  <>
+                                    <span>•</span>
+                                    <span>
+                                      Net Payable:{" "}
+                                      <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                                        ₹{Number(inv.gst_details_json?.net_payable ?? inv.invoice_amount ?? 0).toLocaleString("en-IN")}
+                                      </strong>
+                                      {" "}(TDS: ₹{Number(inv.gst_details_json?.tds_amount || 0).toLocaleString("en-IN")}
+                                      {Number(inv.gst_details_json?.advance_adjusted || 0) > 0
+                                        ? `, Adv: ₹${Number(inv.gst_details_json?.advance_adjusted || 0).toLocaleString("en-IN")}`
+                                        : ""})
+                                    </span>
+                                  </>
+                                )}
+                                {inv.gst_details_json?.invoice_copy_url && (
+                                  <>
+                                    <span>•</span>
+                                    <a
+                                      href={inv.gst_details_json.invoice_copy_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-indigo-600 hover:underline font-medium"
+                                    >
+                                      View Invoice Copy <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  </>
+                                )}
                               </div>
                             </div>
 
@@ -859,26 +985,38 @@ export default function InvoiceManagement() {
                   );
                 })()}
 
-              <div className="space-y-1">
-                <Label>Vendor Invoice Number</Label>
-                <Input
-                  placeholder="e.g. INV-2026-0042"
-                  value={invoiceNumber}
-                  onChange={(e) => setInvoiceNumber(e.target.value)}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Vendor Invoice Number *</Label>
+                  <Input
+                    placeholder="e.g. INV-2026-0042"
+                    value={invoiceNumber}
+                    onChange={(e) => setInvoiceNumber(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Invoice Date *</Label>
+                  <DatePicker
+                    value={invoiceDate}
+                    onChange={setInvoiceDate}
+                    maxDate={new Date()}
+                    placeholder="Select invoice date"
+                  />
+                </div>
               </div>
 
               <div className="space-y-1">
-                <Label>Vendor GSTIN</Label>
+                <Label>Vendor GSTIN *</Label>
                 <Input
                   placeholder="e.g. 29AAACL1965L1Z1"
+                  maxLength={15}
                   value={vendorGstin}
-                  onChange={(e) => setVendorGstin(e.target.value)}
+                  onChange={(e) => setVendorGstin(e.target.value.toUpperCase())}
                 />
               </div>
 
               <div className="space-y-1">
-                <Label>Claimed Invoice Amount (₹)</Label>
+                <Label>Claimed Invoice Amount (₹) *</Label>
                 <Input
                   type="number"
                   min="0"
@@ -889,6 +1027,87 @@ export default function InvoiceManagement() {
                     setInvoiceAmount(e.target.value === "" ? "" : Number(e.target.value))
                   }
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>TDS Deduction (₹)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value={tdsAmount}
+                    onChange={(e) =>
+                      setTdsAmount(e.target.value === "" ? "" : Number(e.target.value))
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Advance Adjusted (₹)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value={advanceAdjusted}
+                    onChange={(e) =>
+                      setAdvanceAdjusted(e.target.value === "" ? "" : Number(e.target.value))
+                    }
+                  />
+                </div>
+              </div>
+
+              {Number(invoiceAmount || 0) > 0 && (
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg border text-xs flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Net Payable (after TDS & Advance)
+                  </span>
+                  <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                    ₹
+                    {Math.max(
+                      0,
+                      Number(invoiceAmount || 0) -
+                        Number(tdsAmount || 0) -
+                        Number(advanceAdjusted || 0),
+                    ).toLocaleString("en-IN")}
+                  </strong>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <Label>
+                  Tax Invoice Copy (PDF / Image, max 5 MB){!revisionOf && " *"}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 w-full">
+                    <Upload className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="truncate">
+                      {uploadingInvoiceCopy
+                        ? "Uploading..."
+                        : invoiceCopyName
+                          ? invoiceCopyName
+                          : "Choose PDF, JPG, PNG, or WEBP (max 5 MB)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      disabled={uploadingInvoiceCopy}
+                      onChange={handleInvoiceFileChange}
+                    />
+                  </label>
+                </div>
+                {invoiceCopyUrl && (
+                  <a
+                    href={invoiceCopyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline"
+                  >
+                    Uploaded — Preview file <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
 
               <div className="flex items-center space-x-2 pt-1">
@@ -920,7 +1139,13 @@ export default function InvoiceManagement() {
               </Button>
               <Button
                 onClick={() => setConfirmInvoiceOpen(true)}
-                disabled={submitting || !selectedPoId || !invoiceNumber.trim()}
+                disabled={
+                  submitting ||
+                  uploadingInvoiceCopy ||
+                  !selectedPoId ||
+                  !invoiceNumber.trim() ||
+                  (!revisionOf && !invoiceCopyUrl)
+                }
                 className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold"
               >
                 {submitting ? "Verifying..." : "Submit & Run 3-Way Match"}

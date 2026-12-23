@@ -658,6 +658,13 @@ export default function Architecture() {
                         <td className="p-3 text-slate-500">Delivery Challans & GRN entries</td>
                       </tr>
                       <tr>
+                        <td className="p-3 font-bold text-amber-600">Gate Security</td>
+                        <td className="p-3 font-mono font-medium">security@institution.edu</td>
+                        <td className="p-3">Gate Security Officer</td>
+                        <td className="p-3">Central Gate</td>
+                        <td className="p-3 text-slate-500">Delivery Challans & Security Inward</td>
+                      </tr>
+                      <tr>
                         <td className="p-3 font-bold text-slate-600">Faculty Requisitioner</td>
                         <td className="p-3 font-mono font-medium">faculty.cse@institution.edu</td>
                         <td className="p-3">Dr. Ananya Roy</td>
@@ -726,6 +733,13 @@ export default function Architecture() {
                       name: "Manoj Kumar",
                       dept: "Central Stores",
                       color: "bg-teal-600",
+                    },
+                    {
+                      role: "Gate Security",
+                      email: "security@institution.edu",
+                      name: "Gate Security Officer",
+                      dept: "Central Gate",
+                      color: "bg-amber-600",
                     },
                     {
                       role: "Faculty",

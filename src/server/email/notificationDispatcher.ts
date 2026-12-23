@@ -193,11 +193,12 @@ export async function notifyVendorEmpanelmentStatus(params: {
   try {
     const { data: vendor } = await (supabaseAdmin as any)
       .from("vendors")
-      .select("name, bank_details_json")
+      .select("name, registered_address, gst_number, pan_number, bank_details_json")
       .eq("id", params.vendorId)
       .maybeSingle();
 
-    const email = (vendor?.bank_details_json as any)?.email?.trim();
+    const details = (vendor?.bank_details_json as any) || {};
+    const email = details?.email?.trim();
     if (!email) return;
 
     await sendVendorEmpanelmentEmail({
@@ -206,6 +207,16 @@ export async function notifyVendorEmpanelmentStatus(params: {
       status: params.status,
       validUntil: params.validUntil,
       remarks: params.remarks,
+      registrationDetails: {
+        contactPerson: details.contact_person || undefined,
+        phone: details.phone || undefined,
+        registeredAddress: vendor?.registered_address || undefined,
+        gstNumber: vendor?.gst_number || undefined,
+        panNumber: vendor?.pan_number || undefined,
+        bankName: details.bank_name || undefined,
+        accountNumber: details.account_number || undefined,
+        ifscCode: details.ifsc || undefined,
+      },
     });
   } catch (err) {
     console.warn("[NotificationDispatcher] Non-fatal vendor empanelment notification error:", err);

@@ -421,6 +421,8 @@ const UserManagement = () => {
         return "Requester";
       case "stores":
         return "Stores";
+      case "security":
+        return "Security";
       case "finance":
         return "Finance";
       case "procurement_officer":
@@ -671,6 +673,7 @@ const UserManagement = () => {
                               </SelectItem>
                               <SelectItem value="purchase_committee">Purchase Committee</SelectItem>
                               <SelectItem value="stores">Stores</SelectItem>
+                              <SelectItem value="security">Security</SelectItem>
                               <SelectItem value="service">Service</SelectItem>
                               <SelectItem value="finance">Finance</SelectItem>
                               <SelectItem value="evp">EVP</SelectItem>
@@ -822,6 +825,7 @@ const UserManagement = () => {
                     <SelectItem value="procurement_executive">Procurement Executive</SelectItem>
                     <SelectItem value="purchase_committee">Purchase Committee</SelectItem>
                     <SelectItem value="stores">Stores / Receiving</SelectItem>
+                    <SelectItem value="security">Security (Gate Inward)</SelectItem>
                     <SelectItem value="finance">Finance Officer</SelectItem>
                     <SelectItem value="service">Service</SelectItem>
                     <SelectItem value="evp">Executive Vice President (EVP)</SelectItem>
