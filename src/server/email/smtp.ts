@@ -306,34 +306,106 @@ export async function sendDecisionNoticeEmail(params: {
 // -----------------------------------------------------------------------------
 // 5. VENDOR EMPANELMENT & DEBARMENT NOTICES
 // -----------------------------------------------------------------------------
+const escHtml = (v?: string | null) =>
+  String(v ?? "—")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
 export async function sendVendorEmpanelmentEmail(params: {
   vendorEmail: string;
   vendorName: string;
   status: "empanelled" | "debarred";
   validUntil?: string;
   remarks?: string;
+  registrationDetails?: {
+    contactPerson?: string;
+    phone?: string;
+    registeredAddress?: string;
+    gstNumber?: string;
+    panNumber?: string;
+    bankName?: string;
+    accountNumber?: string;
+    ifscCode?: string;
+  };
 }) {
   const isEmpanelled = params.status === "empanelled";
-  const badgeColor = isEmpanelled ? "#16a34a" : "#b91c1c";
+  const reg = params.registrationDetails;
+
+  const registrationTable =
+    isEmpanelled && reg
+      ? `
+      <p style="margin: 18px 0 8px; font-weight: 700; color: #0f172a;">Registered Vendor &amp; Bank Remittance Details (For Confirmation):</p>
+      <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 18px; border: 1px solid #cbd5e1;">
+        <tbody>
+          <tr style="background: #f8fafc;">
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600; width: 40%;">Vendor Legal Name</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(params.vendorName)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Contact Person Name</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.contactPerson)}</td>
+          </tr>
+          <tr style="background: #f8fafc;">
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Official Email Address</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(params.vendorEmail)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">WhatsApp / Mobile Number</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.phone)}</td>
+          </tr>
+          <tr style="background: #f8fafc;">
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Registered Office Address</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.registeredAddress)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">GSTIN Number</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.gstNumber)}</td>
+          </tr>
+          <tr style="background: #f8fafc;">
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">PAN Number</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.panNumber)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Bank Name</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.bankName)}</td>
+          </tr>
+          <tr style="background: #f8fafc;">
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Account Number</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.accountNumber)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">IFSC Code</td>
+            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.ifscCode)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p style="font-size: 12px; color: #475569; margin: 0 0 12px;">
+        Please reply to this email if any of the above statutory or bank remittance details require correction.
+      </p>
+    `
+      : "";
 
   const content = isEmpanelled
     ? `
-      <p>Dear <strong>${params.vendorName}</strong>,</p>
+      <p>Dear <strong>${escHtml(params.vendorName)}</strong>,</p>
       <p>We are pleased to inform you that your vendor empanelment application with AMC Engineering College has been <strong>approved</strong> by the Executive Authority.</p>
       
       <div style="background: #f1f5f9; border-left: 4px solid #16a34a; padding: 16px; margin: 20px 0; border-radius: 4px;">
         <p style="margin: 0 0 8px;"><strong>Status:</strong> Empanelled & Active</p>
-        ${params.validUntil ? `<p style="margin: 0 0 8px;"><strong>Validity:</strong> Until ${params.validUntil} (1 Year)</p>` : ""}
+        ${params.validUntil ? `<p style="margin: 0 0 8px;"><strong>Validity:</strong> Until ${escHtml(params.validUntil)} (1 Year)</p>` : ""}
         <p style="margin: 0;">Your firm is now authorized to receive official Requests for Quotation (RFQs) and supply institutional requirements.</p>
       </div>
+      ${registrationTable}
     `
     : `
-      <p>Dear <strong>${params.vendorName}</strong>,</p>
+      <p>Dear <strong>${escHtml(params.vendorName)}</strong>,</p>
       <p>This is formal communication that following the annual performance evaluation and statutory compliance review (Annexure 4), your firm has been placed on <strong>Debarment / Suspension</strong> status.</p>
       
       <div style="background: #f1f5f9; border-left: 4px solid #b91c1c; padding: 16px; margin: 20px 0; border-radius: 4px;">
         <p style="margin: 0 0 8px;"><strong>Status:</strong> DEBARRED / BLACKLISTED</p>
-        ${params.remarks ? `<p style="margin: 0;"><strong>Reason / Finding:</strong> ${params.remarks}</p>` : ""}
+        ${params.remarks ? `<p style="margin: 0;"><strong>Reason / Finding:</strong> ${escHtml(params.remarks)}</p>` : ""}
       </div>
       <p>Pursuant to institutional rules, your firm is barred from participating in upcoming RFQs or receiving fresh Purchase Orders.</p>
     `;

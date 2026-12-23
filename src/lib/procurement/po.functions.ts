@@ -1136,6 +1136,7 @@ export const listPurchaseOrders = createServerFn({ method: "GET" })
       "procurement_executive",
       "finance",
       "stores",
+      "security",
     ];
     const hodDepts = new Set(
       callerRoles.filter((r) => r.role === "hod" && r.department_id).map((r) => r.department_id),

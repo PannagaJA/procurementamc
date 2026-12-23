@@ -36,6 +36,7 @@ const ROLE: Record<string, string> = {
   procurement_executive: "Procurement Executive",
   hod: "HOD",
   stores: "Stores",
+  security: "Security",
   finance: "Finance",
   faculty: "Faculty",
   staff: "Staff",

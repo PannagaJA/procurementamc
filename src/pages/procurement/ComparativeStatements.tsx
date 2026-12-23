@@ -11,6 +11,14 @@ import {
   extractSpecialCaseJustification,
   isSpecialCaseRfq,
 } from "@/lib/procurement/specialCase";
+import {
+  buildBestValueRationale,
+  DEFAULT_SCORING_WEIGHTS,
+  evaluatePrOverrun,
+  getLineScoreBadges,
+  scoreComparativeVendors,
+  type ScoringWeights,
+} from "@/lib/procurement/csScoring";
 import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
 import { buildCsSteps } from "@/lib/procurement/lifecycleProgress";
 import {
@@ -88,6 +96,8 @@ export default function ComparativeStatements() {
   const [priceReasonableness, setPriceReasonableness] = useState("");
   const [specialCase, setSpecialCase] = useState(false);
   const [specialCaseJustification, setSpecialCaseJustification] = useState("");
+  const [weights, setWeights] = useState<ScoringWeights>({ ...DEFAULT_SCORING_WEIGHTS });
+  const [technicalScores, setTechnicalScores] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
 
   // Approval/Rejection Modals
@@ -158,6 +168,9 @@ export default function ComparativeStatements() {
         if (line.delivery_days) {
           vEntry.delivery_days = Math.max(vEntry.delivery_days, Number(line.delivery_days));
         }
+        if (line.warranty_months !== null && line.warranty_months !== undefined) {
+          vEntry.warranty_months = Math.max(vEntry.warranty_months, Number(line.warranty_months));
+        }
         if (line.technical_remarks && !vEntry.technical_remarks) {
           vEntry.technical_remarks = line.technical_remarks;
         }
@@ -167,24 +180,69 @@ export default function ComparativeStatements() {
       const list = Array.from(map.values()).sort((a, b) => a.total_quoted - b.total_quoted);
       setVendorQuotes(list);
 
-      if (list.length > 0) {
-        const lowestCompliant = list.find((v) => v.meets_tech_spec);
-        if (lowestCompliant) {
-          setRecommendedVendorId(lowestCompliant.vendor_id);
-          setIsLowestPrice(true);
-        }
+      const initialTech: Record<string, number> = {};
+      for (const v of list) {
+        initialTech[v.vendor_id] = v.meets_tech_spec ? 80 : 0;
+      }
+      setTechnicalScores(initialTech);
+
+      const preview = scoreComparativeVendors(
+        list.map((v) => ({
+          vendor_id: v.vendor_id,
+          quoted_total: v.total_quoted,
+          meets_tech_spec: v.meets_tech_spec,
+          delivery_days: v.delivery_days,
+          warranty_months: v.warranty_months,
+          technical_score: initialTech[v.vendor_id],
+        })),
+        { mode: "weighted", weights },
+      );
+      if (preview.l1VendorId) {
+        setRecommendedVendorId(preview.l1VendorId);
+        setIsLowestPrice(true);
+        setNonLowestRationale("");
       }
     }
   }, [selectedRfqId, rfqList]);
 
-  // Check if recommended vendor is lowest
+  const scoringPreview = scoreComparativeVendors(
+    vendorQuotes.map((v) => ({
+      vendor_id: v.vendor_id,
+      quoted_total: v.total_quoted,
+      meets_tech_spec: v.meets_tech_spec,
+      delivery_days: v.delivery_days,
+      warranty_months: v.warranty_months,
+      technical_score: technicalScores[v.vendor_id],
+    })),
+    { mode: "weighted", weights },
+  );
+
+  // Check if recommended vendor is lowest; auto-fill SOP rationale when Best Value (#1) is chosen
   useEffect(() => {
     if (vendorQuotes.length > 0 && recommendedVendorId) {
-      const lowestCompliant = vendorQuotes.find((v) => v.meets_tech_spec);
-      const isLow = lowestCompliant?.vendor_id === recommendedVendorId;
+      const isLow = scoringPreview.l1VendorId === recommendedVendorId;
       setIsLowestPrice(isLow);
+      if (isLow) {
+        setNonLowestRationale("");
+      } else if (
+        recommendedVendorId === scoringPreview.bestValueVendorId &&
+        (!nonLowestRationale.trim() || nonLowestRationale.startsWith("Selected Best Value (#1)"))
+      ) {
+        setNonLowestRationale(
+          buildBestValueRationale(
+            scoringPreview.vendors,
+            scoringPreview.bestValueVendorId,
+            scoringPreview.l1VendorId,
+          ),
+        );
+      } else if (
+        recommendedVendorId !== scoringPreview.bestValueVendorId &&
+        nonLowestRationale.startsWith("Selected Best Value (#1)")
+      ) {
+        setNonLowestRationale("");
+      }
     }
-  }, [recommendedVendorId, vendorQuotes]);
+  }, [recommendedVendorId, vendorQuotes, weights, technicalScores]);
 
   const handlePrepareCs = async () => {
     if (!selectedRfqId || !recommendedVendorId) {
@@ -206,18 +264,34 @@ export default function ComparativeStatements() {
       return;
     }
 
+    const selectedTotal =
+      vendorQuotes.find((v) => v.vendor_id === recommendedVendorId)?.total_quoted || 0;
+    const overrun = evaluatePrOverrun(
+      selectedRfq?.purchase_requisitions?.estimated_value,
+      selectedTotal,
+    );
+    if (overrun.hasOverrun && (!priceReasonableness || !priceReasonableness.trim())) {
+      toast({
+        title: "Overrun Justification Required",
+        description:
+          "The recommended quote exceeds the approved PR estimate. Please enter Price Reasonableness / Overrun Justification.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const lineScores = vendorQuotes.map((vq, idx) => ({
-        vendor_id: vq.vendor_id,
-        quoted_total: vq.total_quoted,
-        price_score: Math.max(0, 100 - idx * 10),
-        technical_score: vq.meets_tech_spec ? 100 : 40,
-        delivery_score: 90,
-        warranty_score: 90,
-        total_score: vq.meets_tech_spec ? 95 : 50,
-        rank: idx + 1,
-        notes: vq.meets_tech_spec ? "Technically compliant" : "Failed technical spec",
+      const lineScores = scoringPreview.vendors.map((sv) => ({
+        vendor_id: sv.vendor_id,
+        quoted_total: sv.quoted_total,
+        price_score: sv.price_score,
+        technical_score: sv.technical_score,
+        delivery_score: sv.delivery_score,
+        warranty_score: sv.warranty_score,
+        total_score: sv.total_score,
+        rank: sv.rank,
+        notes: sv.notes,
       }));
 
       const res = await (prepareComparativeStatement as any)({
@@ -229,6 +303,9 @@ export default function ComparativeStatements() {
           negotiation_notes: negotiationNotes || null,
           price_reasonableness_notes: priceReasonableness || null,
           line_scores: lineScores,
+          evaluation_mode: "weighted",
+          weights,
+          technical_scores: technicalScores,
           special_case: specialCase,
           special_case_justification: specialCase ? specialCaseJustification.trim() : null,
         },
@@ -438,6 +515,17 @@ export default function ComparativeStatements() {
                                     Special Case (&lt;3 Quotes)
                                   </Badge>
                                 )}
+                                {(() => {
+                                  const overrun = evaluatePrOverrun(
+                                    pr?.estimated_value,
+                                    cs.recommended_total,
+                                  );
+                                  return overrun.hasOverrun ? (
+                                    <Badge className="text-xs bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-100 dark:bg-rose-950 dark:text-rose-300">
+                                      Overrun +₹{overrun.overrunAmount.toLocaleString("en-IN")} (+{overrun.overrunPct}%)
+                                    </Badge>
+                                  ) : null;
+                                })()}
                               </div>
                               <p className="text-xs text-slate-500">
                                 RFQ:{" "}
@@ -524,25 +612,63 @@ export default function ComparativeStatements() {
                               {extractSpecialCaseJustification(cs.rfqs?.notes)}
                             </div>
                           )}
+                          {(() => {
+                            const overrun = evaluatePrOverrun(
+                              pr?.estimated_value,
+                              cs.recommended_total,
+                            );
+                            if (!overrun.hasOverrun && !cs.price_reasonableness_notes) return null;
+                            return (
+                              <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-900 rounded-lg text-xs text-rose-900 dark:text-rose-200 space-y-1">
+                                {overrun.hasOverrun && (
+                                  <div>
+                                    <span className="font-semibold">PR Estimate Overrun: </span>
+                                    Quote ₹{overrun.recommendedTotal.toLocaleString("en-IN")} vs PR Estimate ₹{overrun.prEstimate.toLocaleString("en-IN")} (+₹{overrun.overrunAmount.toLocaleString("en-IN")} / +{overrun.overrunPct}%)
+                                  </div>
+                                )}
+                                {cs.price_reasonableness_notes && (
+                                  <div>
+                                    <span className="font-semibold">Overrun / Price Reasonableness: </span>
+                                    {cs.price_reasonableness_notes}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           <ProcurementTimeline steps={buildCsSteps(cs)} compact />
 
                           {/* Line items table */}
-                          {cs.comparative_statement_lines &&
-                            cs.comparative_statement_lines.length > 0 && (
+                          {cs.cs_line_scores &&
+                            cs.cs_line_scores.length > 0 && (() => {
+                              const sortedLines = [...cs.cs_line_scores].sort(
+                                (a: any, b: any) =>
+                                  (Number(a.rank) || 999) - (Number(b.rank) || 999) ||
+                                  Number(b.total_score || 0) - Number(a.total_score || 0),
+                              );
+                              const { l1VendorId, bestValueVendorId } = getLineScoreBadges(sortedLines);
+                              return (
                               <div className="overflow-x-auto border rounded-lg">
                                 <table className="w-full text-xs text-left">
                                   <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                     <tr>
+                                      <th className="p-2">Rank</th>
                                       <th className="p-2">Vendor</th>
                                       <th className="p-2 text-right">Quoted Value</th>
-                                      <th className="p-2 text-right">Negotiated Value</th>
                                       <th className="p-2 text-center">Tech Spec</th>
+                                      <th className="p-2 text-center">Score Breakdown</th>
                                       <th className="p-2 text-center">Total Score</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y">
-                                    {cs.comparative_statement_lines.map((ls: any) => (
+                                    {sortedLines.map((ls: any, idx: number) => {
+                                      const isL1 = ls.vendor_id === l1VendorId;
+                                      const isBestValue = ls.vendor_id === bestValueVendorId;
+                                      const isCompliant =
+                                        ls.technical_score === null ||
+                                        ls.technical_score === undefined ||
+                                        Number(ls.technical_score) > 0;
+                                      return (
                                       <tr
                                         key={ls.id}
                                         className={
@@ -551,25 +677,34 @@ export default function ComparativeStatements() {
                                             : ""
                                         }
                                       >
-                                        <td className="p-2">
-                                          {ls.vendors?.name || "Vendor"}
-                                          {ls.vendor_id === cs.recommended_vendor_id && (
-                                            <Badge className="ml-2 text-[10px] bg-emerald-600 text-white">
-                                              Recommended
-                                            </Badge>
-                                          )}
+                                        <td className="p-2 font-mono text-slate-600 dark:text-slate-300">
+                                          #{ls.rank || idx + 1}
                                         </td>
-                                        <td className="p-2 text-right font-mono">
-                                          ₹{Number(ls.quoted_total || 0).toLocaleString("en-IN")}
+                                        <td className="p-2">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span>{ls.vendors?.name || "Vendor"}</span>
+                                            {isL1 && (
+                                              <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-300 dark:bg-blue-950/40 dark:text-blue-300">
+                                                L1 (Lowest)
+                                              </Badge>
+                                            )}
+                                            {isBestValue && (
+                                              <Badge variant="outline" className="text-[10px] bg-purple-50 text-purple-700 border-purple-300 dark:bg-purple-950/40 dark:text-purple-300">
+                                                Best Value (#1)
+                                              </Badge>
+                                            )}
+                                            {ls.vendor_id === cs.recommended_vendor_id && (
+                                              <Badge className="text-[10px] bg-emerald-600 text-white">
+                                                Recommended
+                                              </Badge>
+                                            )}
+                                          </div>
                                         </td>
                                         <td className="p-2 text-right font-mono font-semibold">
-                                          ₹
-                                          {Number(
-                                            ls.final_negotiated_total || ls.quoted_total || 0,
-                                          ).toLocaleString("en-IN")}
+                                          ₹{Number(ls.quoted_total || 0).toLocaleString("en-IN")}
                                         </td>
                                         <td className="p-2 text-center">
-                                          {ls.meets_technical_specs ? (
+                                          {isCompliant ? (
                                             <Badge
                                               variant="outline"
                                               className="text-emerald-600 border-emerald-500 text-[10px]"
@@ -585,15 +720,20 @@ export default function ComparativeStatements() {
                                             </Badge>
                                           )}
                                         </td>
+                                        <td className="p-2 text-center font-mono text-[11px] text-slate-500">
+                                          P:{ls.price_score ?? "-"} · T:{ls.technical_score ?? "-"} · D:{ls.delivery_score ?? "-"} · W:{ls.warranty_score ?? "-"}
+                                        </td>
                                         <td className="p-2 text-center font-semibold">
-                                          {ls.total_score || "-"}
+                                          {ls.total_score ?? "-"}
                                         </td>
                                       </tr>
-                                    ))}
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               </div>
-                            )}
+                              );
+                            })()}
                         </CardContent>
                       </Card>
                     );
@@ -713,29 +853,33 @@ export default function ComparativeStatements() {
                 </div>
               )}
 
-              {/* Cost Overrun Calculation & Alert (SOP §8.4) */}
+              {/* Cost Overrun Calculation & Escalation Warning (SOP §8.4) */}
               {(() => {
-                const prEstimate = Number(selectedRfq?.purchase_requisitions?.estimated_value || 0);
-                const lowestVendorQuote = vendorQuotes.length > 0 ? vendorQuotes[0].total_quoted : 0;
-                const hasCostOverrun = prEstimate > 0 && lowestVendorQuote > prEstimate;
-                const overrunAmount = lowestVendorQuote - prEstimate;
-                const overrunPct = prEstimate > 0 ? ((overrunAmount / prEstimate) * 100).toFixed(1) : "0";
+                const selectedTotal =
+                  vendorQuotes.find((v) => v.vendor_id === recommendedVendorId)?.total_quoted ||
+                  (vendorQuotes.length > 0 ? vendorQuotes[0].total_quoted : 0);
+                const overrun = evaluatePrOverrun(
+                  selectedRfq?.purchase_requisitions?.estimated_value,
+                  selectedTotal,
+                );
 
-                if (!hasCostOverrun) return null;
+                if (!overrun.hasOverrun) return null;
 
                 return (
-                  <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-400 rounded-lg space-y-2">
+                  <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 rounded-lg space-y-2">
                     <div className="flex items-start gap-3">
-                      <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="space-y-1">
-                        <h4 className="text-sm font-bold text-rose-900 dark:text-rose-100">
-                          Quotation Exceeds Approved PR Estimate
+                        <h4 className="text-sm font-bold text-amber-900 dark:text-amber-100">
+                          Cost Overrun Above Approved PR Estimate
                         </h4>
-                        <p className="text-xs text-rose-800 dark:text-rose-200">
-                          Lowest quotation received is <strong className="font-mono">₹{lowestVendorQuote.toLocaleString("en-IN")}</strong>, which exceeds the approved requisition estimate of <strong className="font-mono">₹{prEstimate.toLocaleString("en-IN")}</strong> by <strong className="font-mono">₹{overrunAmount.toLocaleString("en-IN")} (+{overrunPct}%)</strong>.
+                        <p className="text-xs text-amber-800 dark:text-amber-200">
+                          Recommended quotation is <strong className="font-mono">₹{overrun.recommendedTotal.toLocaleString("en-IN")}</strong>, which exceeds the approved PR estimate of <strong className="font-mono">₹{overrun.prEstimate.toLocaleString("en-IN")}</strong> by <strong className="font-mono">₹{overrun.overrunAmount.toLocaleString("en-IN")} (+{overrun.overrunPct}%)</strong>.
                         </p>
-                        <p className="text-[11px] text-rose-700 dark:text-rose-300">
-                          A Comparative Statement and Purchase Order cannot be created. If needed, please raise a new Purchase Requisition with the appropriate estimate.
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {overrun.requiresExecutiveEscalation
+                            ? "Overrun exceeds 10% — this CS will automatically escalate to Executive Vice President (EVP) and requires Price Reasonableness / Overrun Justification below."
+                            : "This CS will route via the Authority Matrix for the actual quote amount and requires Price Reasonableness / Overrun Justification below."}
                         </p>
                       </div>
                     </div>
@@ -746,28 +890,110 @@ export default function ComparativeStatements() {
               {/* Vendor Quotes Overview */}
               {vendorQuotes.length > 0 && (
                 <div className="space-y-3">
+                  {/* Value-for-Money Scoring Weights */}
+                  <div className="p-3 bg-slate-50 dark:bg-slate-900/60 border rounded-lg space-y-2.5">
+                    <div>
+                      <Label className="text-xs font-semibold">Value-for-Money Scoring Weights</Label>
+                      <p className="text-[11px] text-slate-500">
+                        L1 (lowest compliant price) is selected by default. Weighted scores rank Best Value (#1) using Price, Technical, Delivery, and Warranty.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                      <div>
+                        <Label className="text-[10px] text-slate-500">Price %</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={weights.price}
+                          onChange={(e) => setWeights((w) => ({ ...w, price: Number(e.target.value) || 0 }))}
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px] text-slate-500">Technical %</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={weights.technical}
+                          onChange={(e) => setWeights((w) => ({ ...w, technical: Number(e.target.value) || 0 }))}
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px] text-slate-500">Delivery %</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={weights.delivery}
+                          onChange={(e) => setWeights((w) => ({ ...w, delivery: Number(e.target.value) || 0 }))}
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px] text-slate-500">Warranty / TCO %</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={weights.warranty}
+                          onChange={(e) => setWeights((w) => ({ ...w, warranty: Number(e.target.value) || 0 }))}
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <Label>Quotation Responses Comparison</Label>
                   <div className="border rounded-lg overflow-x-auto">
                     <table className="w-full text-xs text-left">
                       <thead className="bg-slate-100 dark:bg-slate-800">
                         <tr>
+                          <th className="p-2">Rank</th>
                           <th className="p-2">Vendor</th>
                           <th className="p-2 text-right">Quoted Total</th>
                           <th className="p-2 text-center">Tech Spec</th>
+                          <th className="p-2 text-center">Tech Score</th>
                           <th className="p-2 text-center">Delivery</th>
+                          <th className="p-2 text-center">Warranty</th>
+                          <th className="p-2 text-right">Weighted Score</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {vendorQuotes.map((vq, i) => (
-                          <tr key={vq.vendor_id}>
+                        {scoringPreview.vendors.map((sv) => {
+                          const vq = vendorQuotes.find((v) => v.vendor_id === sv.vendor_id);
+                          return (
+                          <tr
+                            key={sv.vendor_id}
+                            className={
+                              sv.vendor_id === recommendedVendorId
+                                ? "bg-emerald-50/50 dark:bg-emerald-950/20"
+                                : ""
+                            }
+                          >
+                            <td className="p-2 font-mono font-semibold">#{sv.rank}</td>
                             <td className="p-2 font-medium">
-                              {vq.vendor_name} {i === 0 && "(Lowest)"}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{vq?.vendor_name || "Vendor"}</span>
+                                {sv.is_l1 && (
+                                  <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-300 dark:bg-blue-950/40 dark:text-blue-300">
+                                    L1 (Lowest)
+                                  </Badge>
+                                )}
+                                {sv.is_best_value && (
+                                  <Badge variant="outline" className="text-[10px] bg-purple-50 text-purple-700 border-purple-300 dark:bg-purple-950/40 dark:text-purple-300">
+                                    Best Value (#1)
+                                  </Badge>
+                                )}
+                              </div>
                             </td>
                             <td className="p-2 text-right font-mono font-semibold">
-                              ₹{vq.total_quoted.toLocaleString("en-IN")}
+                              ₹{sv.quoted_total.toLocaleString("en-IN")}
                             </td>
                             <td className="p-2 text-center">
-                              {vq.meets_tech_spec ? (
+                              {sv.meets_tech_spec ? (
                                 <Badge variant="outline" className="text-emerald-600 text-[10px]">
                                   Compliant
                                 </Badge>
@@ -777,9 +1003,33 @@ export default function ComparativeStatements() {
                                 </Badge>
                               )}
                             </td>
-                            <td className="p-2 text-center">{vq.delivery_days} days</td>
+                            <td className="p-2 text-center">
+                              <Input
+                                type="number"
+                                min={0}
+                                max={100}
+                                disabled={!sv.meets_tech_spec}
+                                value={technicalScores[sv.vendor_id] ?? sv.technical_score}
+                                onChange={(e) =>
+                                  setTechnicalScores((prev) => ({
+                                    ...prev,
+                                    [sv.vendor_id]: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                                  }))
+                                }
+                                className="w-16 h-7 text-xs text-center mx-auto"
+                              />
+                            </td>
+                            <td className="p-2 text-center">{sv.delivery_days} days</td>
+                            <td className="p-2 text-center">{sv.warranty_months} mo</td>
+                            <td className="p-2 text-right font-mono">
+                              <div className="font-semibold">{sv.total_score}/100</div>
+                              <div className="text-[10px] text-slate-500">
+                                P:{sv.price_score} T:{sv.technical_score} D:{sv.delivery_score} W:{sv.warranty_score}
+                              </div>
+                            </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -852,9 +1102,15 @@ export default function ComparativeStatements() {
                   />
 
                   <div className="space-y-2">
-                    <Label>Price Reasonableness Remarks</Label>
+                    <Label>
+                      Price Reasonableness / Overrun Justification
+                      {evaluatePrOverrun(
+                        selectedRfq?.purchase_requisitions?.estimated_value,
+                        vendorQuotes.find((v) => v.vendor_id === recommendedVendorId)?.total_quoted || 0,
+                      ).hasOverrun && <span className="text-rose-600 ml-1">*</span>}
+                    </Label>
                     <Input
-                      placeholder="Comparison against past purchase orders or market benchmark..."
+                      placeholder="Comparison against past purchase orders, market benchmark, or reason for PR estimate overrun..."
                       value={priceReasonableness}
                       onChange={(e) => setPriceReasonableness(e.target.value)}
                     />
@@ -868,15 +1124,20 @@ export default function ComparativeStatements() {
                 Cancel
               </Button>
               {(() => {
-                const prEstimate = Number(selectedRfq?.purchase_requisitions?.estimated_value || 0);
-                const lowestVendorQuote = vendorQuotes.length > 0 ? vendorQuotes[0].total_quoted : 0;
-                const hasCostOverrun = prEstimate > 0 && lowestVendorQuote > prEstimate;
+                const selectedTotal =
+                  vendorQuotes.find((v) => v.vendor_id === recommendedVendorId)?.total_quoted ||
+                  (vendorQuotes.length > 0 ? vendorQuotes[0].total_quoted : 0);
+                const overrun = evaluatePrOverrun(
+                  selectedRfq?.purchase_requisitions?.estimated_value,
+                  selectedTotal,
+                );
+                const missingOverrunNote = overrun.hasOverrun && !priceReasonableness.trim();
 
                 return (
                   <>
-                    {hasCostOverrun && (
-                      <span className="text-xs text-rose-600 dark:text-rose-400 font-medium mr-auto">
-                        Quotation exceeds approved PR estimate. Cannot create Comparative Statement or Purchase Order.
+                    {missingOverrunNote && (
+                      <span className="text-xs text-amber-700 dark:text-amber-300 font-medium mr-auto">
+                        Enter Overrun / Price Reasonableness Justification to submit for escalated approval.
                       </span>
                     )}
                     <Button
@@ -888,7 +1149,7 @@ export default function ComparativeStatements() {
                         vendorQuotes.length === 0 ||
                         (vendorQuotes.length < (selectedRfq?.required_min_quotations || 3) &&
                           !(specialCase && specialCaseJustification.trim())) ||
-                        hasCostOverrun
+                        missingOverrunNote
                       }
                       className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold"
                     >

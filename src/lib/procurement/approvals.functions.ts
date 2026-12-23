@@ -59,7 +59,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
           purchase_requisitions (id, pr_number, category, scope, estimated_value, departments(id, name))
         ),
         vendors (id, name, gst_number),
-        cs_line_scores (id, vendor_id, quoted_total, price_score, technical_score, total_score, rank, vendors(id, name))
+        cs_line_scores (id, vendor_id, quoted_total, price_score, technical_score, delivery_score, warranty_score, total_score, rank, notes, vendors(id, name))
       `,
       )
       .eq("status", "submitted")

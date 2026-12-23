@@ -67,11 +67,11 @@ export const recordDelivery = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: RecordDeliveryInput) => input)
   .handler(async ({ data, context }) => {
-    // 1. Role verification: Only stores, procurement, and admin can log gate inwards
+    // 1. Role verification: Security, stores, procurement, and admin can log gate inwards
     try {
       await verifyCallerRole(
         context,
-        ["stores", "procurement_officer", "procurement_executive", "admin"],
+        ["security", "stores", "procurement_officer", "procurement_executive", "admin"],
         "record delivery challans",
       );
     } catch (e: any) {
@@ -134,7 +134,7 @@ export const deleteDeliveryChallan = createServerFn({ method: "POST" })
     try {
       await verifyCallerRole(
         context,
-        ["stores", "procurement_officer", "procurement_executive", "admin"],
+        ["security", "stores", "procurement_officer", "procurement_executive", "admin"],
         "cancel or delete delivery challan",
       );
     } catch (e: any) {
@@ -240,7 +240,7 @@ export const createGrn = createServerFn({ method: "POST" })
     // 2. Fetch PO & check over-delivery
     const { data: po, error: poErr } = await mutationDb
       .from("purchase_orders")
-      .select("id, po_number, pr_id, price, taxes, total_value, cs_id, vendor_id, status")
+      .select("id, po_number, pr_id, price, taxes, total_value, cs_id, vendor_id, status, purchase_requisitions(category)")
       .eq("id", data.po_id)
       .single();
 
@@ -369,15 +369,22 @@ export const createGrn = createServerFn({ method: "POST" })
       }
     }
 
-    // 3. Create GRN
-    const initialStatus = data.requires_technical_inspection === false ? "accepted" : "pending";
+    // 3. Create GRN (Technical inspection is mandatory for equipment/research/software per SOP §8.6)
+    const prCategory = String((po as any).purchase_requisitions?.category || "").toLowerCase();
+    const mandatoryTechInspection = ["equipment_asset", "academic_research", "software"].includes(
+      prCategory,
+    );
+    const effectiveRequiresTechInspection = mandatoryTechInspection
+      ? true
+      : data.requires_technical_inspection !== false;
+    const initialStatus = effectiveRequiresTechInspection ? "pending" : "accepted";
 
     const { data: grn, error: grnErr } = await mutationDb
       .from("grns")
       .insert({
         po_id: data.po_id,
         delivery_challan_id: data.delivery_challan_id,
-        requires_technical_inspection: data.requires_technical_inspection !== false,
+        requires_technical_inspection: effectiveRequiresTechInspection,
         status: initialStatus,
         accepted_value: acceptedVal,
         prepared_by: context.userId,
@@ -420,9 +427,13 @@ export const securityVerify = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: SecurityVerifyInput) => input)
   .handler(async ({ data, context }) => {
-    // Role verification: Stores, Admin can verify security gate inward
+    // Role verification: Security, Stores, Admin can verify security gate inward
     try {
-      await verifyCallerRole(context, ["stores", "admin"], "sign off security verification on GRN");
+      await verifyCallerRole(
+        context,
+        ["security", "stores", "admin"],
+        "sign off security verification on GRN",
+      );
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
@@ -444,11 +455,11 @@ export const technicalVerify = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: TechnicalVerifyInput) => input)
   .handler(async ({ data, context }) => {
-    // Role verification: HOD, Stores, Admin can sign off technical inspection
+    // Role verification: Only User Department (HOD) or Admin can sign off technical inspection (SOP §8.6)
     try {
       await verifyCallerRole(
         context,
-        ["hod", "stores", "admin"],
+        ["hod", "admin"],
         "sign off technical inspection on GRN",
       );
     } catch (e: any) {
@@ -510,8 +521,8 @@ export const technicalVerify = createServerFn({ method: "POST" })
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const callerRoles = await getCallerRoles(sodDb, context.userId);
     const isHod = callerRoles.some((r) => r.role === "hod");
-    const isAdminOrStores = callerRoles.some((r) => r.role === "admin" || r.role === "stores");
-    if (isHod && !isAdminOrStores) {
+    const isAdmin = callerRoles.some((r) => r.role === "admin");
+    if (isHod && !isAdmin) {
       const poDeptId =
         grn.purchase_orders?.department_id ||
         grn.purchase_orders?.purchase_requisitions?.department_id;

@@ -22,6 +22,11 @@ import {
   type MatchContext,
   type MatchTolerance,
 } from "@/lib/procurement/threeWayMatch";
+import {
+  ALLOWED_INVOICE_MIME_TYPES,
+  MAX_INVOICE_FILE_BYTES,
+  validateInvoiceSubmission,
+} from "@/lib/procurement/invoiceValidation";
 
 export { evaluateThreeWayMatch, normalizeInvoiceNumber };
 
@@ -30,13 +35,79 @@ export type SubmitInvoiceInput = {
   vendor_id?: string | null;
   grn_id?: string | null;
   invoice_number: string;
+  invoice_date?: string | null;
   invoice_amount: number;
+  tds_amount?: number;
+  advance_adjusted?: number;
+  invoice_copy_url?: string | null;
   gst_details_json?: any;
   is_service_po?: boolean;
   service_completion_cert_url?: string | null;
   /** Revised invoice: the original (returned) invoice it replaces. */
   revision_of?: string | null;
 };
+
+export type UploadInvoiceDocumentInput = {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+};
+
+export const uploadInvoiceDocument = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: UploadInvoiceDocumentInput) => input)
+  .handler(async ({ data, context }) => {
+    const held = await callerRoles(context);
+    if (
+      !["admin", "finance", "director_admin_finance", "procurement_officer"].some((r) =>
+        held.includes(r),
+      )
+    ) {
+      return { ok: false as const, error: "Not authorized to upload invoice documents." };
+    }
+
+    const mime = String(data.mimeType || "").toLowerCase();
+    if (!(ALLOWED_INVOICE_MIME_TYPES as readonly string[]).includes(mime)) {
+      return {
+        ok: false as const,
+        error: "Only PDF, JPG, PNG, or WEBP tax invoice files are allowed.",
+      };
+    }
+
+    const cleanBase64 = String(data.base64Data || "").replace(/^data:[^;]+;base64,/, "");
+    const buffer = Buffer.from(cleanBase64, "base64");
+    if (!buffer.length) {
+      return { ok: false as const, error: "Uploaded invoice file is empty." };
+    }
+    if (buffer.length > MAX_INVOICE_FILE_BYTES) {
+      return { ok: false as const, error: "Tax invoice file exceeds the 5 MB limit." };
+    }
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const bucket = "invoice-documents";
+    const { data: existingBucket } = await supabaseAdmin.storage.getBucket(bucket);
+    if (!existingBucket) {
+      await supabaseAdmin.storage.createBucket(bucket, {
+        public: true,
+        fileSizeLimit: MAX_INVOICE_FILE_BYTES,
+        allowedMimeTypes: [...ALLOWED_INVOICE_MIME_TYPES],
+      });
+    }
+
+    const safeName = String(data.fileName || "invoice")
+      .replace(/[^a-zA-Z0-9._-]/g, "_")
+      .slice(-80);
+    const path = `invoices/${context.userId}/${Date.now()}-${safeName}`;
+    const { error: upErr } = await supabaseAdmin.storage.from(bucket).upload(path, buffer, {
+      contentType: mime,
+      upsert: false,
+    });
+    if (upErr) {
+      return { ok: false as const, error: `Failed to upload invoice copy: ${upErr.message}` };
+    }
+    const { data: urlData } = supabaseAdmin.storage.from(bucket).getPublicUrl(path);
+    return { ok: true as const, url: urlData.publicUrl };
+  });
 
 export type ApproveInvoiceInput = {
   invoice_id: string;
@@ -196,17 +267,20 @@ export const submitInvoice = createServerFn({ method: "POST" })
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const invoiceNumber = normalizeInvoiceNumber(data.invoice_number);
-    if (!invoiceNumber)
-      return { ok: false as const, error: "Enter the invoice number.", code: "invalid_input" };
-
-    const amountNum = Number(data.invoice_amount);
-    if (!Number.isFinite(amountNum) || amountNum <= 0) {
-      return {
-        ok: false as const,
-        error: "Invoice amount must be greater than zero.",
-        code: "invalid_invoice_amount",
-      };
+    const validation = validateInvoiceSubmission({
+      invoiceNumber,
+      invoiceDate: data.invoice_date || new Date().toISOString().slice(0, 10),
+      vendorGstin: data.gst_details_json?.gstin || "",
+      invoiceAmount: Number(data.invoice_amount),
+      tdsAmount: Number(data.tds_amount ?? 0),
+      advanceAdjusted: Number(data.advance_adjusted ?? 0),
+      invoiceCopyUrl: data.invoice_copy_url ?? data.gst_details_json?.invoice_copy_url ?? null,
+      requireAttachment: !data.revision_of,
+    });
+    if (!validation.ok) {
+      return { ok: false as const, error: validation.error, code: validation.code };
     }
+    const amountNum = Number(data.invoice_amount);
 
     // A revised invoice replaces one that was returned to the vendor (SOP §8.7).
     if (data.revision_of) {
@@ -286,6 +360,14 @@ export const submitInvoice = createServerFn({ method: "POST" })
       grnId = latest?.id ?? null;
     }
 
+    const deductions: Deduction[] = [];
+    if (validation.tdsAmount > 0) {
+      deductions.push({ reason: "TDS Deduction", amount: validation.tdsAmount });
+    }
+    if (validation.advanceAdjusted > 0) {
+      deductions.push({ reason: "Advance Adjusted", amount: validation.advanceAdjusted });
+    }
+
     const { data: invoice, error: insErr } = await supabaseAdmin
       .from("invoices")
       .insert({
@@ -294,7 +376,17 @@ export const submitInvoice = createServerFn({ method: "POST" })
         grn_id: grnId,
         invoice_number: invoiceNumber,
         invoice_amount: Number(data.invoice_amount) || 0,
-        gst_details_json: data.gst_details_json ?? {},
+        deductions_json: deductions,
+        gst_details_json: {
+          ...(data.gst_details_json ?? {}),
+          gstin: validation.gstin,
+          invoice_date: validation.invoiceDate,
+          tds_amount: validation.tdsAmount,
+          advance_adjusted: validation.advanceAdjusted,
+          net_payable: validation.netPayable,
+          invoice_copy_url:
+            data.invoice_copy_url ?? data.gst_details_json?.invoice_copy_url ?? null,
+        },
         is_duplicate_check_passed: true,
         match_status: matchStatus,
         hold_reason: holdReason,

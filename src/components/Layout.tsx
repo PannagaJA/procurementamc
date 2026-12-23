@@ -469,6 +469,7 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
                   (authCtx?.primaryRole === "procurement_officer" && "Procurement Officer") ||
                   (authCtx?.primaryRole === "procurement_executive" && "Procurement Executive") ||
                   (authCtx?.primaryRole === "stores" && "Central Stores & Gate") ||
+                  (authCtx?.primaryRole === "security" && "Gate Security") ||
                   (authCtx?.primaryRole === "finance" && "Finance & Accounts") ||
                   (authCtx?.primaryRole === "service" && "Service Staff") ||
                   (authCtx?.primaryRole === "hod" && "Head of Department (HOD)") ||
