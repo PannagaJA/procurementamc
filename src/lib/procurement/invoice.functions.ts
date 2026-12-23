@@ -59,9 +59,13 @@ export const uploadInvoiceDocument = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const held = await callerRoles(context);
     if (
-      !["admin", "finance", "director_admin_finance", "procurement_officer"].some((r) =>
-        held.includes(r),
-      )
+      ![
+        "admin",
+        "finance",
+        "director_admin_finance",
+        "procurement_officer",
+        "procurement_executive",
+      ].some((r) => held.includes(r))
     ) {
       return { ok: false as const, error: "Not authorized to upload invoice documents." };
     }
@@ -254,9 +258,13 @@ export const submitInvoice = createServerFn({ method: "POST" })
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const held = (await getCallerRoles(context.supabase as any, context.userId)).map((r) => r.role);
     if (
-      !["admin", "finance", "director_admin_finance", "procurement_officer"].some((r) =>
-        held.includes(r),
-      )
+      ![
+        "admin",
+        "finance",
+        "director_admin_finance",
+        "procurement_officer",
+        "procurement_executive",
+      ].some((r) => held.includes(r))
     ) {
       return {
         ok: false as const,
@@ -488,11 +496,10 @@ export const approveInvoice = createServerFn({ method: "POST" })
     if (
       !held.includes("admin") &&
       !held.includes("director_admin_finance") &&
-      !held.includes("finance") &&
-      !held.includes("procurement_officer")
+      !held.includes("finance")
     ) {
       throw new ForbiddenError(
-        `Invoice approval requires Finance or Procurement Officer authorization. You hold: ${held.join(", ") || "none"}.`,
+        `Invoice approval requires Finance or Director (Admin & Finance) authorization. You hold: ${held.join(", ") || "none"}.`,
       );
     }
 

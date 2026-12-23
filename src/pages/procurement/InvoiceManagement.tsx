@@ -165,6 +165,7 @@ export default function InvoiceManagement() {
 
   const [confirmInvoiceOpen, setConfirmInvoiceOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
+  const [invoiceToApprove, setInvoiceToApprove] = useState<any | null>(null);
 
   const handleInvoiceFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -330,9 +331,13 @@ export default function InvoiceManagement() {
     setSubmitOpen(true);
   };
 
-  const canResolve = ["admin", "finance", "director_admin_finance", "procurement_officer"].some((r) =>
-    auth.hasRole(r as any),
-  );
+  const canResolve = [
+    "admin",
+    "finance",
+    "director_admin_finance",
+    "procurement_officer",
+    "procurement_executive",
+  ].some((r) => auth.hasRole(r as any));
   const canDeduct = ["admin", "finance", "director_admin_finance"].some((r) => auth.hasRole(r as any));
 
   const handleOpenPay = (inv: any) => {
@@ -388,12 +393,26 @@ export default function InvoiceManagement() {
     }
   };
 
-  const invoiceFilterOptions = statusFilterOptions(invoices, (i: any) => i.match_status, ["paid", "rejected"], {
-    matched: "Matched (ready to approve)",
-    on_hold: "On Hold",
-    returned: "Returned to Vendor",
-    approved: "Approved for Payment",
-  });
+  const supersededIds = new Set(
+    invoices.map((i: any) => i.revision_of).filter(Boolean),
+  );
+  const invoiceFilterOptions = statusFilterOptions(
+    invoices,
+    (i: any) =>
+      i.match_status === "returned" &&
+      (supersededIds.has(i.id) ||
+        (i.invoice_events ?? []).some((e: any) => e.action === "superseded"))
+        ? "superseded"
+        : i.match_status,
+    ["paid", "rejected", "superseded"],
+    {
+      matched: "Matched (ready to approve)",
+      on_hold: "On Hold",
+      returned: "Returned to Vendor",
+      superseded: "Returned (Replaced)",
+      approved: "Approved for Payment",
+    },
+  );
 
   return (
     <Layout>
@@ -411,21 +430,27 @@ export default function InvoiceManagement() {
           </div>
 
           <div className="flex items-center gap-2">
-            {(auth.hasRole("admin") || auth.hasRole("finance")) && (
-              <>
-                <Button
-                  onClick={() => setGlModalOpen(true)}
-                  className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
-                >
-                  <Database className="w-4 h-4 text-white" /> GL Handoff (Tally / SAP)
-                </Button>
-                <Button
-                  onClick={() => setSubmitOpen(true)}
-                  className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
-                >
-                  <PlusCircle className="w-4 h-4" /> Submit Invoice
-                </Button>
-              </>
+            {(auth.hasRole("admin") ||
+              auth.hasRole("finance") ||
+              auth.hasRole("director_admin_finance")) && (
+              <Button
+                onClick={() => setGlModalOpen(true)}
+                className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
+              >
+                <Database className="w-4 h-4 text-white" /> GL Handoff (Tally / SAP)
+              </Button>
+            )}
+            {(auth.hasRole("admin") ||
+              auth.hasRole("finance") ||
+              auth.hasRole("director_admin_finance") ||
+              auth.hasRole("procurement_officer") ||
+              auth.hasRole("procurement_executive")) && (
+              <Button
+                onClick={() => setSubmitOpen(true)}
+                className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold shadow-xs transition-all"
+              >
+                <PlusCircle className="w-4 h-4" /> Submit Invoice
+              </Button>
             )}
           </div>
         </div>
@@ -667,7 +692,7 @@ export default function InvoiceManagement() {
                                   {isMatched && (
                                     <Button
                                       size="sm"
-                                      onClick={() => handleApprove(inv)}
+                                      onClick={() => setInvoiceToApprove(inv)}
                                       disabled={acting}
                                       className="gap-1 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold"
                                     >
@@ -1262,6 +1287,22 @@ export default function InvoiceManagement() {
           onConfirm={async () => {
             setConfirmPayOpen(false);
             await handleRecordPayment();
+          }}
+        />
+
+        <ConfirmActionDialog
+          open={!!invoiceToApprove}
+          onOpenChange={(open) => {
+            if (!open) setInvoiceToApprove(null);
+          }}
+          title="Confirm Invoice Approval"
+          description={`Approve invoice ${invoiceToApprove?.invoice_number || ""} for ₹${Number(invoiceToApprove?.invoice_amount || 0).toLocaleString("en-IN")}? Once approved, it will be ready for payment release.`}
+          confirmLabel="Approve Invoice"
+          loading={acting}
+          onConfirm={async () => {
+            const target = invoiceToApprove;
+            setInvoiceToApprove(null);
+            if (target) await handleApprove(target);
           }}
         />
 
