@@ -13,6 +13,25 @@ export function normalizeInvoiceNumber(n: unknown): string {
     .toUpperCase();
 }
 
+/**
+ * Parse advance percentage from PO payment_terms (e.g. "30% Advance, 70% on delivery")
+ * and compute the allowed advance cap against the PO total.
+ */
+export function extractAdvanceLimit(
+  paymentTerms: string | null | undefined,
+  poTotal: number,
+): { advancePercent: number; advanceCap: number } {
+  const text = String(paymentTerms || "");
+  const m =
+    text.match(/(\d+(?:\.\d+)?)\s*%\s*advance/i) ||
+    text.match(/advance\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*%/i);
+  if (!m) return { advancePercent: 0, advanceCap: 0 };
+  const pct = Math.min(100, Math.max(0, Number(m[1]) || 0));
+  const total = Math.max(0, Number(poTotal) || 0);
+  const advanceCap = Math.round(((total * pct) / 100) * 100) / 100;
+  return { advancePercent: pct, advanceCap };
+}
+
 export type MatchContext = {
   poTotal: number;
   /** Sum of accepted value across all accepted / partially accepted GRNs on the PO. */
@@ -21,12 +40,25 @@ export type MatchContext = {
   otherInvoiced: number;
   /** True only when the PO is for services AND a completion certificate is attached. */
   serviceException: boolean;
+  /** True when this invoice is a pre-delivery Advance Payment per PO terms (SOP §8.6). */
+  isAdvance?: boolean;
+  /** Maximum advance allowed by PO payment terms. */
+  advanceCap?: number;
+  /** Sum of other live advance invoices already submitted/paid on this PO. */
+  advanceAlreadyInvoiced?: number;
+  /** Advance amount already paid that is being adjusted on this final invoice. */
+  advanceAdjusted?: number;
 };
 
 const inr = (n: number) => `Rs. ${n.toLocaleString("en-IN")}`;
 
 /** Why an invoice is on hold — drives which resolution actions are offered. */
-export type HoldCode = "zero_amount" | "exceeds_po" | "no_grn" | "exceeds_grn";
+export type HoldCode =
+  | "zero_amount"
+  | "exceeds_po"
+  | "no_grn"
+  | "exceeds_grn"
+  | "exceeds_advance";
 
 export type MatchResult = {
   matchStatus: "matched" | "on_hold";
@@ -46,10 +78,16 @@ export type MatchResult = {
  */
 export function evaluateThreeWayMatch(ctx: MatchContext, invoiceAmount: number): MatchResult {
   const inv = Number(invoiceAmount) || 0;
-  const billed = ctx.otherInvoiced + inv;
+  const advAdjusted = Math.max(0, Number(ctx.advanceAdjusted) || 0);
+  const effectiveBill = ctx.isAdvance ? inv : Math.max(0, inv - advAdjusted);
+  const billed = ctx.otherInvoiced + effectiveBill;
   const already =
     ctx.otherInvoiced > 0 ? ` (including ${inr(ctx.otherInvoiced)} already invoiced)` : "";
-  const goodsLimit = ctx.serviceException ? ctx.poTotal : ctx.acceptedGrnTotal;
+  const goodsLimit = ctx.isAdvance
+    ? Number(ctx.advanceCap || 0)
+    : ctx.serviceException
+      ? ctx.poTotal
+      : ctx.acceptedGrnTotal;
   const payableCap = Math.max(0, Math.min(ctx.poTotal, goodsLimit) - ctx.otherInvoiced);
   const hold = (holdCode: HoldCode, holdReason: string, limit: number): MatchResult => ({
     matchStatus: "on_hold",
@@ -61,6 +99,29 @@ export function evaluateThreeWayMatch(ctx: MatchContext, invoiceAmount: number):
   });
 
   if (inv <= 0) return hold("zero_amount", "Invoice amount must be greater than zero.", 0);
+
+  if (ctx.isAdvance) {
+    const advCap = Number(ctx.advanceCap || 0);
+    const advUsed = Number(ctx.advanceAlreadyInvoiced || 0);
+    if (advUsed + inv > advCap + TOLERANCE) {
+      return {
+        matchStatus: "on_hold",
+        holdReason: `Advance amount ${inr(advUsed + inv)} exceeds the PO advance limit of ${inr(advCap)}.`,
+        holdCode: "exceeds_advance",
+        payableCap: Math.max(0, advCap - advUsed),
+        gap: Math.max(0, advUsed + inv - advCap),
+        limit: advCap,
+      };
+    }
+    if (billed > ctx.poTotal + TOLERANCE) {
+      return hold(
+        "exceeds_po",
+        `Total billed ${inr(billed)}${already} exceeds the purchase order value of ${inr(ctx.poTotal)}.`,
+        ctx.poTotal,
+      );
+    }
+    return { matchStatus: "matched", holdReason: null, holdCode: null, payableCap, gap: 0, limit: 0 };
+  }
 
   if (billed > ctx.poTotal + TOLERANCE) {
     return hold(

@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
 import { buildPoSteps } from "@/lib/procurement/lifecycleProgress";
+import { extractAdvanceLimit } from "@/lib/procurement/threeWayMatch";
 import {
   Dialog,
   DialogContent,
@@ -147,6 +148,7 @@ export default function PurchaseOrders() {
   const [price, setPrice] = useState<number | "">(0);
   const [taxes, setTaxes] = useState<number | "">(0);
   const [deliveryTimeline, setDeliveryTimeline] = useState("30 days");
+  const [advancePercent, setAdvancePercent] = useState<number | "">(0);
   const [paymentTerms, setPaymentTerms] = useState("100% on delivery and inspection");
   const [creating, setCreating] = useState(false);
 
@@ -1071,6 +1073,28 @@ export default function PurchaseOrders() {
                             <p className="text-slate-600 dark:text-slate-400">
                               {po.scope_of_supply || "Standard institutional procurement supply."}
                             </p>
+                            {po.payment_terms && (() => {
+                              const { advancePercent, advanceCap } = extractAdvanceLimit(
+                                po.payment_terms,
+                                Number(po.total_value || 0),
+                              );
+                              return (
+                                <p className="text-slate-600 dark:text-slate-400 pt-1">
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    Payment Terms:{" "}
+                                  </span>
+                                  {po.payment_terms}
+                                  {advanceCap > 0 && (
+                                    <Badge
+                                      variant="outline"
+                                      className="ml-2 text-[10px] text-indigo-700 border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                    >
+                                      Advance: {advancePercent}% (₹{advanceCap.toLocaleString("en-IN")})
+                                    </Badge>
+                                  )}
+                                </p>
+                              );
+                            })()}
                           </div>
 
                           {amendments.length > 0 && (
@@ -1550,6 +1574,42 @@ export default function PurchaseOrders() {
                       />
                     </div>
                     <div className="space-y-1">
+                      <Label>Advance Payment (%)</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        placeholder="0"
+                        value={advancePercent}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "") {
+                            setAdvancePercent("");
+                            setPaymentTerms("100% on delivery and inspection");
+                            return;
+                          }
+                          const pct = Math.min(100, Math.max(0, Number(raw) || 0));
+                          setAdvancePercent(pct);
+                          if (pct > 0) {
+                            const bal = Math.max(0, 100 - pct);
+                            setPaymentTerms(`${pct}% Advance, ${bal}% on delivery and inspection`);
+                          } else {
+                            setPaymentTerms("100% on delivery and inspection");
+                          }
+                        }}
+                      />
+                      {Number(advancePercent || 0) > 0 && (
+                        <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                          Advance Cap: ₹
+                          {Math.round(
+                            (((Number(price) || 0) + (Number(taxes) || 0)) *
+                              Number(advancePercent || 0)) /
+                              100,
+                          ).toLocaleString("en-IN")}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
                       <Label>Payment Terms</Label>
                       <Input
                         value={paymentTerms}

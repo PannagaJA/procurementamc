@@ -43,6 +43,7 @@ import {
   validateInvoiceFileMeta,
   validateInvoiceSubmission,
 } from "@/lib/procurement/invoiceValidation";
+import { extractAdvanceLimit } from "@/lib/procurement/threeWayMatch";
 import { listPurchaseOrders } from "@/lib/procurement/po.functions";
 import { listGrns } from "@/lib/procurement/grn.functions";
 import {
@@ -90,6 +91,7 @@ export default function InvoiceManagement() {
   const [invoiceCopyUrl, setInvoiceCopyUrl] = useState("");
   const [invoiceCopyName, setInvoiceCopyName] = useState("");
   const [uploadingInvoiceCopy, setUploadingInvoiceCopy] = useState(false);
+  const [isAdvance, setIsAdvance] = useState(false);
   const [isServicePo, setIsServicePo] = useState(false);
   const [serviceCertUrl, setServiceCertUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -143,25 +145,50 @@ export default function InvoiceManagement() {
   useEffect(() => {
     if (!selectedPoId) {
       setVendorGstin("");
+      setIsAdvance(false);
       return;
     }
     const po = pos.find((p) => p.id === selectedPoId);
     if (po) {
       const gstinVal = po.vendors?.gst_number || po.vendors?.gstin || "";
       setVendorGstin(gstinVal);
+      const poTotal = Number(po.total_value || 0);
+      const { advanceCap } = extractAdvanceLimit(po.payment_terms, poTotal);
+      const livePoInvs = invoices.filter(
+        (inv: any) =>
+          inv.po_id === selectedPoId &&
+          ["matched", "approved", "paid"].includes(inv.match_status),
+      );
+      const advancePaid = livePoInvs
+        .filter((inv: any) => inv.gst_details_json?.is_advance === true)
+        .reduce((s: number, inv: any) => s + Number(inv.approved_amount ?? inv.invoice_amount ?? 0), 0);
+      const advanceAlreadyAdjusted = livePoInvs
+        .filter((inv: any) => !inv.gst_details_json?.is_advance)
+        .reduce((s: number, inv: any) => s + Number(inv.gst_details_json?.advance_adjusted || 0), 0);
+      const unadjustedAdvance = Math.max(0, advancePaid - advanceAlreadyAdjusted);
+
       const matchedGrn = grns.find(
         (g) =>
           g.po_id === selectedPoId && (g.status === "accepted" || g.status === "partially_accepted"),
       );
       if (matchedGrn) {
         setSelectedGrnId(matchedGrn.id);
-        setInvoiceAmount(Number(matchedGrn.accepted_value || po.total_value || 0));
+        setIsAdvance(false);
+        setInvoiceAmount(Number(matchedGrn.accepted_value || poTotal || 0));
+        setAdvanceAdjusted(unadjustedAdvance);
+      } else if (advanceCap > advancePaid) {
+        setSelectedGrnId("");
+        setIsAdvance(true);
+        setInvoiceAmount(Math.max(0, advanceCap - advancePaid));
+        setAdvanceAdjusted(0);
       } else {
         setSelectedGrnId("");
-        setInvoiceAmount(Number(po.total_value || 0));
+        setIsAdvance(false);
+        setInvoiceAmount(poTotal);
+        setAdvanceAdjusted(unadjustedAdvance);
       }
     }
-  }, [selectedPoId, pos, grns]);
+  }, [selectedPoId, pos, grns, invoices]);
 
   const [confirmInvoiceOpen, setConfirmInvoiceOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
@@ -238,12 +265,13 @@ export default function InvoiceManagement() {
       const res = await (submitInvoice as any)({
         data: {
           po_id: selectedPoId,
-          grn_id: isServicePo ? null : selectedGrnId || null,
+          grn_id: isServicePo || isAdvance ? null : selectedGrnId || null,
           invoice_number: invoiceNumber,
           invoice_date: check.invoiceDate,
           invoice_amount: Number(invoiceAmount || 0),
-          tds_amount: check.tdsAmount,
-          advance_adjusted: check.advanceAdjusted,
+          tds_amount: isAdvance ? 0 : check.tdsAmount,
+          advance_adjusted: isAdvance ? 0 : check.advanceAdjusted,
+          is_advance: isAdvance,
           invoice_copy_url: invoiceCopyUrl || null,
           gst_details_json: {
             gstin: check.gstin,
@@ -288,6 +316,7 @@ export default function InvoiceManagement() {
       setVendorGstin("");
       setTdsAmount(0);
       setAdvanceAdjusted(0);
+      setIsAdvance(false);
       setInvoiceCopyUrl("");
       setInvoiceCopyName("");
       loadData();
@@ -607,6 +636,14 @@ export default function InvoiceManagement() {
                                     Service PO (Completion Certificate)
                                   </Badge>
                                 )}
+                                {inv.gst_details_json?.is_advance && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-xs text-indigo-700 border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                  >
+                                    Advance Payment
+                                  </Badge>
+                                )}
                               </div>
                               <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
                                 <span>
@@ -888,7 +925,7 @@ export default function InvoiceManagement() {
             if (!o) setRevisionOf(null);
           }}
         >
-          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+          <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{revisionOf ? "Enter Revised Invoice" : "Submit Vendor Invoice"}</DialogTitle>
               <DialogDescription>
@@ -931,7 +968,7 @@ export default function InvoiceManagement() {
                           );
                         if (invoiced >= Number(p.total_value || 0) - 1) return false;
 
-                        // If goods PO, must have an accepted GRN (or partially accepted)
+                        // If goods PO, must have an accepted GRN OR advance payment terms remaining
                         const isService = p.type === "service" || p.po_type === "service";
                         if (!isService) {
                           const hasAcceptedGrn = grns.some(
@@ -939,7 +976,26 @@ export default function InvoiceManagement() {
                               g.po_id === p.id &&
                               (g.status === "accepted" || g.status === "partially_accepted"),
                           );
-                          if (!hasAcceptedGrn) return false;
+                          const { advanceCap } = extractAdvanceLimit(
+                            p.payment_terms,
+                            Number(p.total_value || 0),
+                          );
+                          const advPaid = invoices
+                            .filter(
+                              (inv: any) =>
+                                inv.po_id === p.id &&
+                                inv.gst_details_json?.is_advance === true &&
+                                ["matched", "approved", "paid"].includes(inv.match_status),
+                            )
+                            .reduce(
+                              (s: number, inv: any) =>
+                                s + Number(inv.approved_amount ?? inv.invoice_amount ?? 0),
+                              0,
+                            );
+                          const hasAdvanceEligible =
+                            advanceCap > advPaid &&
+                            ["issued", "partially_closed", "amended"].includes(p.status);
+                          if (!hasAcceptedGrn && !hasAdvanceEligible) return false;
                         } else {
                           // Service PO must be issued or approved
                           if (!["issued", "approved", "amended"].includes(p.status)) return false;
@@ -994,7 +1050,7 @@ export default function InvoiceManagement() {
                           {poPr}
                         </strong>
                       </div>
-                      {!isServicePo && (
+                      {!isServicePo && !isAdvance && (
                         <div>
                           Goods Receipt Note:{" "}
                           <strong className="font-mono text-slate-800 dark:text-slate-200">
@@ -1006,6 +1062,58 @@ export default function InvoiceManagement() {
                           </strong>
                         </div>
                       )}
+                      {(() => {
+                        const { advancePercent, advanceCap } = extractAdvanceLimit(
+                          po?.payment_terms,
+                          Number(po?.total_value || 0),
+                        );
+                        if (advanceCap <= 0) return null;
+                        const advUsed = invoices
+                          .filter(
+                            (inv: any) =>
+                              inv.po_id === selectedPoId &&
+                              inv.gst_details_json?.is_advance === true &&
+                              ["matched", "approved", "paid"].includes(inv.match_status),
+                          )
+                          .reduce(
+                            (s: number, inv: any) =>
+                              s + Number(inv.approved_amount ?? inv.invoice_amount ?? 0),
+                            0,
+                          );
+                        const advRemaining = Math.max(0, advanceCap - advUsed);
+                        return (
+                          <div className="pt-1.5 mt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                            <div className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                              Advance Terms: <strong>{advancePercent}%</strong> (Cap ₹
+                              {advanceCap.toLocaleString("en-IN")} • Used ₹
+                              {advUsed.toLocaleString("en-IN")} • Remaining ₹
+                              {advRemaining.toLocaleString("en-IN")})
+                            </div>
+                            {advRemaining > 0 && (
+                              <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800 dark:text-slate-200">
+                                <Checkbox
+                                  checked={isAdvance}
+                                  onCheckedChange={(c) => {
+                                    const next = !!c;
+                                    setIsAdvance(next);
+                                    if (next) {
+                                      setInvoiceAmount(advRemaining);
+                                      setAdvanceAdjusted(0);
+                                      setTdsAmount(0);
+                                    } else if (matchedGrn) {
+                                      setInvoiceAmount(
+                                        Number(matchedGrn.accepted_value || po?.total_value || 0),
+                                      );
+                                      setAdvanceAdjusted(advUsed);
+                                    }
+                                  }}
+                                />
+                                <span>Submit as Pre-Delivery Advance Payment (No GRN required)</span>
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}
@@ -1030,31 +1138,53 @@ export default function InvoiceManagement() {
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <Label>Vendor GSTIN *</Label>
-                <Input
-                  placeholder="e.g. 29AAACL1965L1Z1"
-                  maxLength={15}
-                  value={vendorGstin}
-                  onChange={(e) => setVendorGstin(e.target.value.toUpperCase())}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Vendor GSTIN *</Label>
+                  <Input
+                    placeholder="e.g. 29AAACL1965L1Z1"
+                    maxLength={15}
+                    value={vendorGstin}
+                    onChange={(e) => setVendorGstin(e.target.value.toUpperCase())}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Claimed Invoice Amount (₹) *</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value={invoiceAmount}
+                    onChange={(e) =>
+                      setInvoiceAmount(e.target.value === "" ? "" : Number(e.target.value))
+                    }
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1">
-                <Label>Claimed Invoice Amount (₹) *</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  placeholder="0"
-                  value={invoiceAmount}
-                  onChange={(e) =>
-                    setInvoiceAmount(e.target.value === "" ? "" : Number(e.target.value))
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>TDS Rate (%)</Label>
+                  <Select
+                    disabled={isAdvance}
+                    onValueChange={(pctStr) => {
+                      const pct = Number(pctStr) || 0;
+                      const amt = Math.round(((Number(invoiceAmount || 0) * pct) / 100) * 100) / 100;
+                      setTdsAmount(amt);
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select %" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">0% (None)</SelectItem>
+                      <SelectItem value="1">1% (194C Ind.)</SelectItem>
+                      <SelectItem value="2">2% (194C Co.)</SelectItem>
+                      <SelectItem value="10">10% (194J Prof.)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div className="space-y-1">
                   <Label>TDS Deduction (₹)</Label>
                   <Input
@@ -1062,12 +1192,16 @@ export default function InvoiceManagement() {
                     min="0"
                     step="0.01"
                     placeholder="0"
+                    disabled={isAdvance}
                     value={tdsAmount}
                     onChange={(e) =>
                       setTdsAmount(e.target.value === "" ? "" : Number(e.target.value))
                     }
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div className="space-y-1">
                   <Label>Advance Adjusted (₹)</Label>
                   <Input
@@ -1075,30 +1209,28 @@ export default function InvoiceManagement() {
                     min="0"
                     step="0.01"
                     placeholder="0"
+                    disabled={isAdvance}
                     value={advanceAdjusted}
                     onChange={(e) =>
                       setAdvanceAdjusted(e.target.value === "" ? "" : Number(e.target.value))
                     }
                   />
                 </div>
+                {Number(invoiceAmount || 0) > 0 && (
+                  <div className="h-9 px-3 bg-slate-50 dark:bg-slate-900 rounded-md border text-xs flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-400">Net Payable</span>
+                    <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                      ₹
+                      {Math.max(
+                        0,
+                        Number(invoiceAmount || 0) -
+                          Number(tdsAmount || 0) -
+                          Number(advanceAdjusted || 0),
+                      ).toLocaleString("en-IN")}
+                    </strong>
+                  </div>
+                )}
               </div>
-
-              {Number(invoiceAmount || 0) > 0 && (
-                <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg border text-xs flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">
-                    Net Payable (after TDS & Advance)
-                  </span>
-                  <strong className="font-mono text-emerald-700 dark:text-emerald-400">
-                    ₹
-                    {Math.max(
-                      0,
-                      Number(invoiceAmount || 0) -
-                        Number(tdsAmount || 0) -
-                        Number(advanceAdjusted || 0),
-                    ).toLocaleString("en-IN")}
-                  </strong>
-                </div>
-              )}
 
               <div className="space-y-1.5">
                 <Label>
