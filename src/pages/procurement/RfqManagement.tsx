@@ -1,6 +1,15 @@
 import { useState, useEffect } from "react";
 import { FilterSelect, statusFilterOptions, applyFilter } from "@/components/FilterSelect";
 import Layout from "@/components/Layout";
+import { WhatsAppButtons } from "@/components/WhatsAppButtons";
+import { ChannelToggle } from "@/components/procurement/ChannelToggle";
+import {
+  InviteDeliveryDialog,
+  quoteMessage,
+  vendorQuoteMessage,
+  type DeliveryVendor,
+} from "@/components/procurement/InviteDeliveryDialog";
+import { defaultChannel } from "@/lib/whatsapp";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,6 +51,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   createRfq,
   sendRfq,
+  type InviteChannel,
   listRfqs,
   awardDirectPurchase,
   getVendorQuoteLink,
@@ -50,6 +60,12 @@ import {
 } from "@/lib/procurement/rfq.functions";
 import { workingDaysSince } from "@/lib/procurement/turnaround";
 import { emailQuoteInvites } from "@/lib/procurement/quoteInvites";
+import {
+  extractSpecialCaseJustification,
+  isSpecialCaseRfq,
+} from "@/lib/procurement/specialCase";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildRfqSteps } from "@/lib/procurement/lifecycleProgress";
 import { NewRateRfqDialog, RateQuotesDialog } from "@/components/procurement/RateContractRfq";
 import { rateCategoryLabel } from "@/lib/procurement/rateContracts";
 import {
@@ -100,7 +116,17 @@ export default function RfqManagement() {
   const [sendOpen, setSendOpen] = useState(false);
   const [activeRfq, setActiveRfq] = useState<any>(null);
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
+  const [specialCase, setSpecialCase] = useState(false);
+  const [specialCaseJustification, setSpecialCaseJustification] = useState("");
   const [sending, setSending] = useState(false);
+  /** Email or WhatsApp per vendor in the invite dialog. */
+  const [channels, setChannels] = useState<Record<string, InviteChannel>>({});
+  /** The Delivery step: per-vendor send / retry after inviting, or when reminding. */
+  const [delivery, setDelivery] = useState<{
+    rfq: any;
+    vendors: DeliveryVendor[];
+    title?: string;
+  } | null>(null);
 
   // Direct purchase award (no CS)
   const [awardRfq, setAwardRfq] = useState<any>(null);
@@ -114,8 +140,17 @@ export default function RfqManagement() {
   const [replacementVendorId, setReplacementVendorId] = useState("");
   const [inviting, setInviting] = useState(false);
   const [lastQuoteUrl, setLastQuoteUrl] = useState<string | null>(null);
+  const [lastQuoteVendor, setLastQuoteVendor] = useState<{
+    name: string;
+    phone: string | null;
+    rfqNumber: string;
+  } | null>(null);
   const [debarOpen, setDebarOpen] = useState(false);
-  const [debarVendor, setDebarVendor] = useState<{ id: string; name: string; rfqId: string } | null>(null);
+  const [debarVendor, setDebarVendor] = useState<{
+    id: string;
+    name: string;
+    rfqId: string;
+  } | null>(null);
   const [debarReason, setDebarReason] = useState("");
   const [debarring, setDebarring] = useState(false);
 
@@ -125,32 +160,31 @@ export default function RfqManagement() {
     setLoading(true);
     try {
       // Parallelize all queries concurrently in a single batch
-      const [
-        res,
-        { data: prData },
-        { data: allRfqPrs },
-        { data: allPoPrs },
-        { data: vData },
-      ] = await Promise.all([
-        (listRfqs as any)(),
-        supabase
-          .from("purchase_requisitions")
-          .select(
-            "id, pr_number, category, scope, estimated_value, status, justification, pr_line_items (id, description, net_qty_to_procure, unit)",
-          )
-          .eq("status", "approved"),
-        supabase.from("rfqs").select("pr_id"),
-        supabase.from("purchase_orders").select("pr_id"),
-        supabase
-          .from("vendors")
-          .select("id, name, gst_number, status, empanelment_expiry")
-          .eq("status", "empanelled"),
-      ]);
+      const [res, { data: prData }, { data: allRfqPrs }, { data: allPoPrs }, { data: vData }] =
+        await Promise.all([
+          (listRfqs as any)(),
+          supabase
+            .from("purchase_requisitions")
+            .select(
+              "id, pr_number, category, scope, estimated_value, status, justification, pr_line_items (id, description, net_qty_to_procure, unit)",
+            )
+            .eq("status", "approved"),
+          supabase.from("rfqs").select("pr_id"),
+          supabase.from("purchase_orders").select("pr_id"),
+          supabase
+            .from("vendors")
+            .select(
+              "id, name, gst_number, status, empanelment_expiry, email:bank_details_json->>email, phone:bank_details_json->>phone",
+            )
+            .eq("status", "empanelled"),
+        ]);
 
       const list = res?.ok ? res.rfqs || [] : [];
       if (res?.ok) {
         setRfqs(list);
         setTotal(list.length);
+      } else if (res?.error) {
+        toast({ title: "Failed to load RFQs", description: res.error, variant: "destructive" });
       }
 
       const takenPrIds = new Set<string>();
@@ -279,8 +313,27 @@ export default function RfqManagement() {
   const handleOpenSend = (rfq: any) => {
     setActiveRfq(rfq);
     setSelectedVendorIds(rfq.rfq_vendors?.map((v: any) => v.vendor_id) || []);
+    const saved: Record<string, InviteChannel> = {};
+    for (const rv of rfq.rfq_vendors ?? []) saved[rv.vendor_id] = rv.invite_channel || "email";
+    setChannels(saved);
+    setSpecialCase(false);
+    setSpecialCaseJustification("");
     setSendOpen(true);
   };
+
+  const channelOf = (v: any): InviteChannel => channels[v.id] ?? defaultChannel(v);
+
+  /** Pending vendors of an RFQ, each with the channel they were invited by. */
+  const pendingDeliveryVendors = (rfq: any): DeliveryVendor[] =>
+    (rfq.rfq_vendors ?? [])
+      .filter((rv: any) => !rv.response_received_at)
+      .map((rv: any) => ({
+        id: rv.vendor_id,
+        name: rv.vendors?.name,
+        email: rv.vendors?.email,
+        phone: rv.vendors?.phone,
+        channel: rv.invite_channel === "whatsapp" ? "whatsapp" : "email",
+      }));
 
   const handleCopyVendorLink = async (rfqId: string, vendorId: string, vendorName?: string) => {
     try {
@@ -303,28 +356,10 @@ export default function RfqManagement() {
     }
   };
 
-  const [reemailing, setReemailing] = useState<string | null>(null);
-  const handleReemail = async (rfq: any) => {
-    const pending = (rfq.rfq_vendors ?? [])
-      .filter((rv: any) => !rv.response_received_at)
-      .map((rv: any) => ({ id: rv.vendor_id, name: rv.vendors?.name }));
-    if (!pending.length) return;
-    setReemailing(rfq.id);
-    try {
-      const { sent, notice } = await emailQuoteInvites(rfq.id, pending);
-      toast({
-        title: sent ? "Invitations emailed" : "No emails sent",
-        description: [
-          `${sent} of ${pending.length} vendor${pending.length === 1 ? "" : "s"} emailed for ${rfq.rfq_number}.`,
-          notice || null,
-        ]
-          .filter(Boolean)
-          .join(" "),
-        variant: sent ? undefined : "destructive",
-      });
-    } finally {
-      setReemailing(null);
-    }
+  /** Remind vendors who haven't quoted: each by their saved channel, sent from the dialog. */
+  const handleReemail = (rfq: any) => {
+    const pending = pendingDeliveryVendors(rfq);
+    if (pending.length) setDelivery({ rfq, vendors: pending, title: "Send / remind vendors" });
   };
 
   const handleInviteReplacement = async () => {
@@ -339,7 +374,11 @@ export default function RfqManagement() {
         },
       });
       if (!res.ok) {
-        toast({ title: "Failed to invite replacement", description: res.error, variant: "destructive" });
+        toast({
+          title: "Failed to invite replacement",
+          description: res.error,
+          variant: "destructive",
+        });
         return;
       }
       toast({
@@ -347,6 +386,11 @@ export default function RfqManagement() {
         description: res.message || "Quotation invitation link generated successfully.",
       });
       setLastQuoteUrl(res.quoteUrl || null);
+      setLastQuoteVendor({
+        name: res.vendorName,
+        phone: res.vendorPhone ?? null,
+        rfqNumber: res.rfqNumber,
+      });
       setReplacementVendorId("");
       await loadData();
       const updated = (await (listRfqs as any)())?.rfqs?.find((r: any) => r.id === inviteRfq.id);
@@ -375,13 +419,16 @@ export default function RfqManagement() {
       }
       toast({
         title: "Vendor Debarred",
-        description: res.message || `${debarVendor.name} has been debarred from institutional procurement.`,
+        description:
+          res.message || `${debarVendor.name} has been debarred from institutional procurement.`,
       });
       setDebarOpen(false);
       setDebarVendor(null);
       setDebarReason("");
       await loadData();
-      const updated = (await (listRfqs as any)())?.rfqs?.find((r: any) => r.id === debarVendor.rfqId);
+      const updated = (await (listRfqs as any)())?.rfqs?.find(
+        (r: any) => r.id === debarVendor.rfqId,
+      );
       if (updated) setViewQuotesRfq(updated);
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -392,11 +439,21 @@ export default function RfqManagement() {
 
   const handleSendRfq = async () => {
     if (!activeRfq) return;
-    const minReq = activeRfq.required_min_quotations || 3;
+    const minReq = specialCase ? 1 : activeRfq.required_min_quotations || 3;
     if (selectedVendorIds.length < minReq) {
       toast({
         title: "Insufficient Vendors",
-        description: `Institutional Procurement Rules require at least ${minReq} empanelled vendors (currently selected ${selectedVendorIds.length}).`,
+        description: specialCase
+          ? "Select at least 1 empanelled vendor for a Special Case RFQ."
+          : `Institutional Procurement Rules require at least ${minReq} empanelled vendors (currently selected ${selectedVendorIds.length}).`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (specialCase && !specialCaseJustification.trim()) {
+      toast({
+        title: "Justification Required",
+        description: "Please enter a justification for sending fewer than 3 quotations.",
         variant: "destructive",
       });
       return;
@@ -404,10 +461,16 @@ export default function RfqManagement() {
 
     setSending(true);
     try {
+      const chosen = empanelledVendors.filter((v) => selectedVendorIds.includes(v.id));
+      const picked: Record<string, InviteChannel> = {};
+      for (const v of chosen) picked[v.id] = channelOf(v);
       const res = await (sendRfq as any)({
         data: {
           rfq_id: activeRfq.id,
           vendor_ids: selectedVendorIds,
+          channels: picked,
+          special_case: specialCase,
+          special_case_justification: specialCase ? specialCaseJustification.trim() : null,
         },
       });
 
@@ -416,21 +479,33 @@ export default function RfqManagement() {
         return;
       }
 
-      const { sent: emailsDispatched, notice: emailNotice } = await emailQuoteInvites(
-        res.rfqId,
-        res.vendors ?? [],
-      );
+      // Email goes out in bulk; WhatsApp needs one click per vendor (Delivery dialog).
+      const byEmail = chosen.filter((v) => picked[v.id] === "email");
+      const { sent: emailsDispatched, results } = await emailQuoteInvites(res.rfqId, byEmail);
+      const vendors: DeliveryVendor[] = chosen.map((v) => ({
+        id: v.id,
+        name: v.name,
+        email: v.email,
+        phone: v.phone,
+        channel: picked[v.id],
+        emailResult: results.find((r) => r.id === v.id),
+      }));
+      const waCount = vendors.filter((v) => v.channel === "whatsapp").length;
+      const failed = vendors.filter((v) => v.emailResult && !v.emailResult.ok).length;
 
       toast({
         title: "RFQ Dispatched",
-        description:
-          emailsDispatched > 0
-            ? `RFQ sent to ${res.sentCount} vendors. Dispatched ${emailsDispatched} invitation emails.`
-            : emailNotice
-              ? `RFQ sent to ${res.sentCount} vendors. ${emailNotice} You can copy each vendor's link from their badge.`
-              : `RFQ sent to ${res.sentCount} vendors. Quotation links generated and ready to copy.`,
+        description: [
+          `RFQ sent to ${res.sentCount} vendors.`,
+          byEmail.length ? `${emailsDispatched} of ${byEmail.length} emailed.` : null,
+          waCount ? `${waCount} to send on WhatsApp.` : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        variant: failed ? "destructive" : undefined,
       });
       setSendOpen(false);
+      if (waCount || failed) setDelivery({ rfq: { ...activeRfq, id: res.rfqId }, vendors });
       loadData();
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -496,13 +571,32 @@ export default function RfqManagement() {
         {/* RFQ List */}
         <div className="space-y-4">
           {loading ? (
-            <div className="space-y-3 p-4">{[...Array(4)].map((_, i) => (<Skeleton key={i} className="h-20 w-full rounded-xl" />))}</div>
+            <div className="space-y-3 p-4">
+              {[...Array(4)].map((_, i) => (
+                <Skeleton key={i} className="h-20 w-full rounded-xl" />
+              ))}
+            </div>
           ) : rfqs.length === 0 ? (
             <Card className="border-slate-100 shadow-none">
               <div className="flex flex-col items-center justify-center py-14 text-center px-8">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-14 h-14 mb-4 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5" /></svg>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="w-14 h-14 mb-4 text-slate-300"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.5}
+                    d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5"
+                  />
+                </svg>
                 <p className="text-base font-semibold text-slate-500">No data found</p>
-                <p className="text-sm text-slate-400 mt-1">No RFQs created yet. Create one from an approved Purchase Requisition.</p>
+                <p className="text-sm text-slate-400 mt-1">
+                  No RFQs created yet. Create one from an approved Purchase Requisition.
+                </p>
               </div>
             </Card>
           ) : (
@@ -511,12 +605,29 @@ export default function RfqManagement() {
               if (filteredRfqs.length === 0)
                 return (
                   <Card className="border-slate-100 shadow-none">
-                <div className="flex flex-col items-center justify-center py-12 text-center px-8">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-10 h-10 mb-3 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" /></svg>
-                  <p className="text-sm font-semibold text-slate-500">No results match this filter</p>
-                  <p className="text-xs text-slate-400 mt-1">No RFQs match this filter. Choose History or All to see others.</p>
-                </div>
-              </Card>
+                    <div className="flex flex-col items-center justify-center py-12 text-center px-8">
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="w-10 h-10 mb-3 text-slate-300"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth={1.5}
+                          d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                        />
+                      </svg>
+                      <p className="text-sm font-semibold text-slate-500">
+                        No results match this filter
+                      </p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        No RFQs match this filter. Choose History or All to see others.
+                      </p>
+                    </div>
+                  </Card>
                 );
               const startIndex = (pagination.page - 1) * pagination.pageSize;
               const paginatedRfqs = filteredRfqs.slice(
@@ -559,6 +670,11 @@ export default function RfqManagement() {
                                 <Badge variant="outline" className="text-xs">
                                   Min {minReq} Quotes Required
                                 </Badge>
+                                {isSpecialCaseRfq(rfq) && (
+                                  <Badge className="text-xs bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300">
+                                    Special Case (&lt;3 Quotes)
+                                  </Badge>
+                                )}
                                 {rfq.has_cs && (
                                   <Badge className="text-xs bg-indigo-100 text-indigo-800 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300">
                                     CS Prepared ({rfq.cs?.cs_number || "CS"})
@@ -626,12 +742,11 @@ export default function RfqManagement() {
                                       <Button
                                         size="sm"
                                         onClick={() => handleReemail(rfq)}
-                                        disabled={reemailing === rfq.id}
                                         className="gap-1 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold shadow-xs"
-                                        title="Email a fresh link to every vendor who hasn't quoted yet"
+                                        title="Send or resend the invitation to every vendor who hasn't quoted yet, by email or WhatsApp"
                                       >
                                         <Send className="w-3.5 h-3.5 text-white" />
-                                        {reemailing === rfq.id ? "Emailing..." : "Email vendors again"}
+                                        Send / remind vendors
                                       </Button>
                                     )}
                                   {rfq.status === "sent" &&
@@ -667,6 +782,12 @@ export default function RfqManagement() {
                               ? `${rfq.title}: ${(rfq.rate_items_json ?? []).map((it: any) => it.description).join(", ")}`
                               : pr?.scope || "Requisitioned goods/services."}
                           </div>
+                          {extractSpecialCaseJustification(rfq.notes) && (
+                            <div className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-2.5 rounded">
+                              <span className="font-semibold">Special Case Justification: </span>
+                              {extractSpecialCaseJustification(rfq.notes)}
+                            </div>
+                          )}
 
                           {/* Stats */}
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -710,6 +831,8 @@ export default function RfqManagement() {
                             </div>
                           </div>
 
+                          <ProcurementTimeline steps={buildRfqSteps(rfq)} compact />
+
                           {/* Vendor responses preview */}
                           {rfq.rfq_vendors && rfq.rfq_vendors.length > 0 && (
                             <div className="space-y-1.5 pt-1">
@@ -743,6 +866,17 @@ export default function RfqManagement() {
                                         <span className="text-[11px] text-amber-600 dark:text-amber-400">
                                           <Clock className="w-3 h-3 inline mr-0.5" /> Pending
                                         </span>
+                                        <span
+                                          className={`text-[10px] font-semibold rounded px-1 ${
+                                            rv.invite_channel === "whatsapp"
+                                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                              : "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
+                                          }`}
+                                          title="How this vendor was invited"
+                                        >
+                                          via{" "}
+                                          {rv.invite_channel === "whatsapp" ? "WhatsApp" : "Email"}
+                                        </span>
                                         <Button
                                           size="sm"
                                           variant="ghost"
@@ -759,6 +893,13 @@ export default function RfqManagement() {
                                         >
                                           <Copy className="w-3 h-3 mr-0.5" /> Copy Link
                                         </Button>
+                                        <WhatsAppButtons
+                                          compact
+                                          phone={rv.vendors?.phone}
+                                          getMessage={() =>
+                                            vendorQuoteMessage(rfq, rv.vendor_id, rv.vendors?.name)
+                                          }
+                                        />
                                       </div>
                                     )}
                                   </div>
@@ -814,7 +955,11 @@ export default function RfqManagement() {
 
                       if (eligiblePrs.length === 0) {
                         return (
-                          <SelectItem value="_no_pr" disabled className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center">
+                          <SelectItem
+                            value="_no_pr"
+                            disabled
+                            className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center"
+                          >
                             No approved Requisitions (PR) found
                           </SelectItem>
                         );
@@ -843,7 +988,8 @@ export default function RfqManagement() {
                     !rfqs.some((r: any) => r.pr_id === pr.id),
                 ).length === 0 && (
                   <p className="text-xs text-amber-600">
-                    No approved requisitions available. All approved PRs already have an RFQ created.
+                    No approved requisitions available. All approved PRs already have an RFQ
+                    created.
                   </p>
                 )}
               </div>
@@ -887,7 +1033,8 @@ export default function RfqManagement() {
               <AlertDialogDescription asChild>
                 <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300 pt-2">
                   <p>
-                    Are you sure you want to initiate this Request for Quotation (RFQ)? Once created, you can invite empanelled vendors to submit competitive bids.
+                    Are you sure you want to initiate this Request for Quotation (RFQ)? Once
+                    created, you can invite empanelled vendors to submit competitive bids.
                   </p>
                 </div>
               </AlertDialogDescription>
@@ -903,6 +1050,18 @@ export default function RfqManagement() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        <InviteDeliveryDialog
+          open={!!delivery}
+          onOpenChange={(o) => {
+            if (!o) {
+              setDelivery(null);
+              loadData();
+            }
+          }}
+          rfq={delivery?.rfq ?? null}
+          vendors={delivery?.vendors ?? []}
+          title={delivery?.title}
+        />
         <Dialog open={sendOpen} onOpenChange={setSendOpen}>
           <DialogContent className="max-w-lg">
             <DialogHeader>
@@ -916,15 +1075,58 @@ export default function RfqManagement() {
             <div className="space-y-4 py-2">
               <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg text-xs space-y-1">
                 <div className="flex items-center justify-between font-semibold text-blue-900 dark:text-blue-200">
-                  <span>Required Vendors: ≥ {activeRfq?.required_min_quotations || 3}</span>
+                  <span>
+                    Required Vendors: ≥ {specialCase ? 1 : activeRfq?.required_min_quotations || 3}
+                  </span>
                   <span>Selected: {selectedVendorIds.length}</span>
                 </div>
-                {selectedVendorIds.length < (activeRfq?.required_min_quotations || 3) && (
+                {selectedVendorIds.length <
+                  (specialCase ? 1 : activeRfq?.required_min_quotations || 3) && (
                   <p className="text-amber-700 dark:text-amber-400">
                     ⚠️ You must select{" "}
-                    {(activeRfq?.required_min_quotations || 3) - selectedVendorIds.length} more
-                    vendor(s) to meet the minimum quotation rule.
+                    {(specialCase ? 1 : activeRfq?.required_min_quotations || 3) -
+                      selectedVendorIds.length}{" "}
+                    more vendor(s) to meet the minimum quotation rule.
                   </p>
+                )}
+                {selectedVendorIds.length > 0 &&
+                  (() => {
+                    const wa = empanelledVendors.filter(
+                      (v) => selectedVendorIds.includes(v.id) && channelOf(v) === "whatsapp",
+                    ).length;
+                    return (
+                      <p className="text-slate-600 dark:text-slate-400">
+                        {selectedVendorIds.length - wa} by email (sent together)
+                        {wa ? ` · ${wa} by WhatsApp (one chat each, after you press Send)` : ""}
+                      </p>
+                    );
+                  })()}
+              </div>
+
+              {/* Special Case Toggle (1 or 2 quotations) */}
+              <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 space-y-2.5">
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={specialCase}
+                    onChange={(e) => setSpecialCase(e.target.checked)}
+                    className="rounded border-amber-400"
+                  />
+                  <span>Special Case: Allow fewer than 3 quotations (1 or 2 vendors only)</span>
+                </label>
+                {specialCase && (
+                  <div className="space-y-1">
+                    <Label className="text-xs text-amber-900 dark:text-amber-200">
+                      Special Case Justification *
+                    </Label>
+                    <Textarea
+                      rows={2}
+                      value={specialCaseJustification}
+                      onChange={(e) => setSpecialCaseJustification(e.target.value)}
+                      placeholder="e.g., Proprietary OEM item; only 1 or 2 authorized suppliers available..."
+                      className="text-xs bg-white dark:bg-slate-950"
+                    />
+                  </div>
                 )}
               </div>
 
@@ -952,12 +1154,21 @@ export default function RfqManagement() {
                           </p>
                         </div>
                       </div>
-                      <Badge
-                        variant="outline"
-                        className="text-xs text-emerald-600 border-emerald-500"
-                      >
-                        Empanelled
-                      </Badge>
+                      {isChecked ? (
+                        <ChannelToggle
+                          value={channelOf(vendor)}
+                          email={vendor.email}
+                          phone={vendor.phone}
+                          onChange={(c) => setChannels((prev) => ({ ...prev, [vendor.id]: c }))}
+                        />
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-xs text-emerald-600 border-emerald-500"
+                        >
+                          Empanelled
+                        </Badge>
+                      )}
                     </div>
                   );
                 })}
@@ -1133,13 +1344,23 @@ export default function RfqManagement() {
                     <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-400 rounded-lg text-xs text-rose-800 dark:text-rose-200">
                       <div>
                         <span className="font-bold flex items-center gap-1.5 text-rose-900 dark:text-rose-100 text-sm">
-                          <AlertTriangle className="w-4 h-4 text-rose-600" /> Quotation Exceeds Approved PR Estimate
+                          <AlertTriangle className="w-4 h-4 text-rose-600" /> Quotation Exceeds
+                          Approved PR Estimate
                         </span>
                         <p className="mt-1 text-xs text-rose-700 dark:text-rose-300">
-                          Lowest quotation (<strong className="font-mono">₹{minQuote.toLocaleString("en-IN")}</strong>) exceeds approved PR estimate (<strong className="font-mono">₹{prEst.toLocaleString("en-IN")}</strong>) by <strong className="font-mono">₹{diff.toLocaleString("en-IN")} (+{diffPct}%)</strong>.
+                          Lowest quotation (
+                          <strong className="font-mono">₹{minQuote.toLocaleString("en-IN")}</strong>
+                          ) exceeds approved PR estimate (
+                          <strong className="font-mono">₹{prEst.toLocaleString("en-IN")}</strong>)
+                          by{" "}
+                          <strong className="font-mono">
+                            ₹{diff.toLocaleString("en-IN")} (+{diffPct}%)
+                          </strong>
+                          .
                         </p>
                         <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
-                          A Comparative Statement and Purchase Order cannot be created. If needed, please raise a new Purchase Requisition with the appropriate estimate.
+                          A Comparative Statement and Purchase Order cannot be created. If needed,
+                          please raise a new Purchase Requisition with the appropriate estimate.
                         </p>
                       </div>
                     </div>
@@ -1154,9 +1375,24 @@ export default function RfqManagement() {
                   return (
                     <div className="py-12 text-center">
                       <div className="flex flex-col items-center justify-center">
-                        <svg xmlns="http://www.w3.org/2000/svg" className="w-12 h-12 mb-3 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5" /></svg>
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          className="w-12 h-12 mb-3 text-slate-300"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth={1.5}
+                            d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5"
+                          />
+                        </svg>
                         <p className="text-base font-semibold text-slate-500">No data found</p>
-                        <p className="text-sm text-slate-400 mt-1">No quotations submitted by vendors yet.</p>
+                        <p className="text-sm text-slate-400 mt-1">
+                          No quotations submitted by vendors yet.
+                        </p>
                       </div>
                     </div>
                   );
@@ -1168,7 +1404,8 @@ export default function RfqManagement() {
                   const vId = q.vendor_id;
                   const vName =
                     q.vendors?.name ||
-                    viewQuotesRfq?.rfq_vendors?.find((rv: any) => rv.vendor_id === vId)?.vendors?.name ||
+                    viewQuotesRfq?.rfq_vendors?.find((rv: any) => rv.vendor_id === vId)?.vendors
+                      ?.name ||
                     "Vendor";
                   if (!vendorGroups.has(vId)) {
                     vendorGroups.set(vId, {
@@ -1187,7 +1424,8 @@ export default function RfqManagement() {
                   const vg = vendorGroups.get(vId);
                   vg.total += Number(q.total_price || 0);
                   if (q.meets_technical_spec === false) vg.meets_spec = false;
-                  if (q.delivery_days) vg.delivery_days = Math.max(vg.delivery_days, Number(q.delivery_days));
+                  if (q.delivery_days)
+                    vg.delivery_days = Math.max(vg.delivery_days, Number(q.delivery_days));
                   if (q.technical_remarks && !vg.remarks) vg.remarks = q.technical_remarks;
                   vg.lines.push(q);
                 }
@@ -1200,8 +1438,12 @@ export default function RfqManagement() {
                 return (
                   <div className="space-y-3">
                     <div className="text-xs text-slate-500 flex items-center justify-between">
-                      <span>Total Quotes Received: <strong>{sortedVendors.length}</strong></span>
-                      <span>Min Required: <strong>{viewQuotesRfq?.required_min_quotations || 3}</strong></span>
+                      <span>
+                        Total Quotes Received: <strong>{sortedVendors.length}</strong>
+                      </span>
+                      <span>
+                        Min Required: <strong>{viewQuotesRfq?.required_min_quotations || 3}</strong>
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-1 gap-3">
@@ -1247,7 +1489,9 @@ export default function RfqManagement() {
 
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2.5 text-xs">
                               <div>
-                                <span className="text-slate-500 block text-[11px]">Delivery Time</span>
+                                <span className="text-slate-500 block text-[11px]">
+                                  Delivery Time
+                                </span>
                                 <span className="font-medium text-slate-800 dark:text-slate-200">
                                   {vg.delivery_days} days
                                 </span>
@@ -1260,7 +1504,9 @@ export default function RfqManagement() {
                               </div>
                               {vg.quotation_ref && (
                                 <div>
-                                  <span className="text-slate-500 block text-[11px]">Vendor Ref #</span>
+                                  <span className="text-slate-500 block text-[11px]">
+                                    Vendor Ref #
+                                  </span>
                                   <span className="font-medium font-mono text-slate-800 dark:text-slate-200">
                                     {vg.quotation_ref}
                                   </span>
@@ -1296,10 +1542,13 @@ export default function RfqManagement() {
                         Invited Empanelled Vendors & Response Status
                       </h4>
                       <p className="text-xs text-slate-500">
-                        SOP §8.4: Minimum 3 vendor quotes required. Vendors failing to respond within 7 working days / deadline are subject to debarment.
+                        SOP §8.4: Minimum 3 vendor quotes required. Vendors failing to respond
+                        within 7 working days / deadline are subject to debarment.
                       </p>
                     </div>
-                    {(auth.hasRole("admin") || auth.hasRole("procurement_officer") || auth.hasRole("procurement_executive")) && (
+                    {(auth.hasRole("admin") ||
+                      auth.hasRole("procurement_officer") ||
+                      auth.hasRole("procurement_executive")) && (
                       <Button
                         size="sm"
                         onClick={() => {
@@ -1334,7 +1583,10 @@ export default function RfqManagement() {
                             : workingDaysSince(rv.sent_at || viewQuotesRfq.created_at) > 7;
 
                           return (
-                            <tr key={rv.id || rv.vendor_id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                            <tr
+                              key={rv.id || rv.vendor_id}
+                              className="hover:bg-slate-50 dark:hover:bg-slate-900/50"
+                            >
                               <td className="p-2.5">
                                 <span className="font-semibold text-slate-800 dark:text-slate-200 block">
                                   {rv.vendors?.name || "Empanelled Vendor"}
@@ -1362,8 +1614,12 @@ export default function RfqManagement() {
                                 ) : hasQuoted ? (
                                   <span className="text-slate-500 text-[11px]">Completed</span>
                                 ) : isOverdue ? (
-                                  <Badge variant="outline" className="text-rose-700 border-rose-300 bg-rose-50 dark:bg-rose-950/40 text-[10px] gap-1 font-semibold">
-                                    <AlertTriangle className="w-3 h-3 text-rose-600" /> Non-Responsive (Overdue)
+                                  <Badge
+                                    variant="outline"
+                                    className="text-rose-700 border-rose-300 bg-rose-50 dark:bg-rose-950/40 text-[10px] gap-1 font-semibold"
+                                  >
+                                    <AlertTriangle className="w-3 h-3 text-rose-600" />{" "}
+                                    Non-Responsive (Overdue)
                                   </Badge>
                                 ) : (
                                   <span className="text-amber-600 dark:text-amber-400 text-[11px] flex items-center gap-1">
@@ -1372,8 +1628,12 @@ export default function RfqManagement() {
                                 )}
                               </td>
                               <td className="p-2.5 text-right">
-                                {!hasQuoted && !isDebarred && isOverdue && (
-                                  (auth.hasRole("admin") || auth.hasRole("procurement_officer") || auth.hasRole("evp")) && (
+                                {!hasQuoted &&
+                                  !isDebarred &&
+                                  isOverdue &&
+                                  (auth.hasRole("admin") ||
+                                    auth.hasRole("procurement_officer") ||
+                                    auth.hasRole("evp")) && (
                                     <Button
                                       size="sm"
                                       variant="destructive"
@@ -1384,7 +1644,7 @@ export default function RfqManagement() {
                                           rfqId: viewQuotesRfq.id,
                                         });
                                         setDebarReason(
-                                          `Debarred under SOP §8.4 quotation timeline breach & §8.2 debarment register for failure to provide quotation for RFQ ${viewQuotesRfq.rfq_number}.`
+                                          `Debarred under SOP §8.4 quotation timeline breach & §8.2 debarment register for failure to provide quotation for RFQ ${viewQuotesRfq.rfq_number}.`,
                                         );
                                         setDebarOpen(true);
                                       }}
@@ -1392,8 +1652,7 @@ export default function RfqManagement() {
                                     >
                                       <UserX className="w-3 h-3" /> Debar Vendor
                                     </Button>
-                                  )
-                                )}
+                                  )}
                               </td>
                             </tr>
                           );
@@ -1406,7 +1665,9 @@ export default function RfqManagement() {
             </div>
 
             <DialogFooter className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              {(auth.hasRole("admin") || auth.hasRole("procurement_officer") || auth.hasRole("procurement_executive")) && (
+              {(auth.hasRole("admin") ||
+                auth.hasRole("procurement_officer") ||
+                auth.hasRole("procurement_executive")) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1436,7 +1697,8 @@ export default function RfqManagement() {
                 Invite Replacement Empanelled Vendor
               </DialogTitle>
               <DialogDescription>
-                Invite an additional active empanelled vendor to RFQ {inviteRfq?.rfq_number} to maintain the mandatory 3-quote quorum (SOP §8.4).
+                Invite an additional active empanelled vendor to RFQ {inviteRfq?.rfq_number} to
+                maintain the mandatory 3-quote quorum (SOP §8.4).
               </DialogDescription>
             </DialogHeader>
 
@@ -1452,12 +1714,16 @@ export default function RfqManagement() {
                       const eligibleVendors = empanelledVendors.filter(
                         (v) =>
                           v.status === "empanelled" &&
-                          !(inviteRfq?.rfq_vendors || []).some((rv: any) => rv.vendor_id === v.id)
+                          !(inviteRfq?.rfq_vendors || []).some((rv: any) => rv.vendor_id === v.id),
                       );
 
                       if (eligibleVendors.length === 0) {
                         return (
-                          <SelectItem value="_no_vendor" disabled className="text-muted-foreground text-xs italic py-2">
+                          <SelectItem
+                            value="_no_vendor"
+                            disabled
+                            className="text-muted-foreground text-xs italic py-2"
+                          >
                             No eligible empanelled vendors found
                           </SelectItem>
                         );
@@ -1487,13 +1753,23 @@ export default function RfqManagement() {
                       variant="outline"
                       onClick={() => {
                         navigator.clipboard.writeText(lastQuoteUrl);
-                        toast({ title: "Link Copied", description: "Quotation URL copied to clipboard." });
+                        toast({
+                          title: "Link Copied",
+                          description: "Quotation URL copied to clipboard.",
+                        });
                       }}
                       className="h-6 px-2 text-[10px] gap-1"
                     >
                       <Copy className="w-3 h-3" /> Copy Link
                     </Button>
                   </div>
+                  <WhatsAppButtons
+                    compact
+                    phone={lastQuoteVendor?.phone}
+                    getMessage={async () =>
+                      quoteMessage(lastQuoteUrl, lastQuoteVendor?.name, lastQuoteVendor?.rfqNumber)
+                    }
+                  />
                   <p className="font-mono text-[11px] break-all text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-2 rounded border">
                     {lastQuoteUrl}
                   </p>
@@ -1525,17 +1801,21 @@ export default function RfqManagement() {
                 Debar Vendor for Non-Response
               </DialogTitle>
               <DialogDescription>
-                Debar <strong>{debarVendor?.name}</strong> from institutional procurement for failing to submit quotations within the mandatory 7 working days timeline.
+                Debar <strong>{debarVendor?.name}</strong> from institutional procurement for
+                failing to submit quotations within the mandatory 7 working days timeline.
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-3 py-2 text-xs">
               <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 rounded-lg text-rose-800 dark:text-rose-200">
                 <p className="font-semibold text-xs flex items-center gap-1.5 text-rose-900 dark:text-rose-100">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" /> SOP §8.4 Timeline Breach
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" /> SOP §8.4 Timeline
+                  Breach
                 </p>
                 <p className="text-[11px] mt-1 text-rose-700 dark:text-rose-300">
-                  Debarment updates the vendor status to <code>debarred</code> and registers an entry in the institutional blacklist register. Debarred vendors cannot participate in future solicitations.
+                  Debarment updates the vendor status to <code>debarred</code> and registers an
+                  entry in the institutional blacklist register. Debarred vendors cannot participate
+                  in future solicitations.
                 </p>
               </div>
 
@@ -1565,7 +1845,6 @@ export default function RfqManagement() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-
       </div>
     </Layout>
   );

@@ -198,7 +198,7 @@ export const PhotoUpload = ({ value, onChange, label, accept = "image/*" }: Phot
                 <Button
                   variant="outline"
                   onClick={handleCameraClose}
-                  className="flex-1 py-2 border-border hover:bg-accent transition-all duration-300 hover:scale-105 rounded-lg font-medium"
+                  className="flex-1 py-2 border-border hover:bg-accent hover:text-accent-foreground transition-all duration-300 hover:scale-105 rounded-lg font-medium"
                 >
                   Cancel
                 </Button>

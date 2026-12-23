@@ -8,6 +8,8 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildPoSteps } from "@/lib/procurement/lifecycleProgress";
 import {
   Dialog,
   DialogContent,
@@ -45,7 +47,16 @@ import {
   amendPo,
   closePo,
   listPurchaseOrders,
+  sharePoLink,
 } from "@/lib/procurement/po.functions";
+import { WhatsAppButtons } from "@/components/WhatsAppButtons";
+import { ChannelToggle } from "@/components/procurement/ChannelToggle";
+import {
+  InviteDeliveryDialog,
+  type DeliveryVendor,
+} from "@/components/procurement/InviteDeliveryDialog";
+import { defaultChannel, openWhatsApp } from "@/lib/whatsapp";
+import type { InviteChannel } from "@/lib/procurement/rfq.functions";
 import { dispatchPoEmail } from "@/lib/procurement/email.functions";
 import { createRfq, sendRfq } from "@/lib/procurement/rfq.functions";
 import { emailQuoteInvites } from "@/lib/procurement/quoteInvites";
@@ -66,6 +77,7 @@ import {
   Clock,
   FileText,
   Printer,
+  Mail,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { PoPrintPreviewModal } from "@/components/procurement/PoPrintPreviewModal";
@@ -118,6 +130,12 @@ export default function PurchaseOrders() {
   // Direct purchase: buy from one vendor now, or ask several vendors for quotes first
   const [directMode, setDirectMode] = useState<"single" | "quotes">("single");
   const [quoteVendorIds, setQuoteVendorIds] = useState<string[]>([]);
+  const [quoteChannels, setQuoteChannels] = useState<Record<string, InviteChannel>>({});
+  const quoteChannelOf = (v: any): InviteChannel => quoteChannels[v.id] ?? defaultChannel(v);
+  const [quoteDelivery, setQuoteDelivery] = useState<{
+    rfq: any;
+    vendors: DeliveryVendor[];
+  } | null>(null);
   const [quoteDeadline, setQuoteDeadline] = useState(() =>
     new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10),
   );
@@ -125,6 +143,7 @@ export default function PurchaseOrders() {
   // PR id -> RFQ number for requisitions already out for quotes
   const [openRfqByPr, setOpenRfqByPr] = useState<Record<string, string>>({});
   const [scopeOfSupply, setScopeOfSupply] = useState("");
+  const [poJustification, setPoJustification] = useState("");
   const [price, setPrice] = useState<number | "">(0);
   const [taxes, setTaxes] = useState<number | "">(0);
   const [deliveryTimeline, setDeliveryTimeline] = useState("30 days");
@@ -195,7 +214,9 @@ export default function PurchaseOrders() {
         supabase.from("rfqs").select("pr_id, rfq_number").in("status", ["draft", "sent"]),
         supabase
           .from("vendors")
-          .select("id, name, gst_number, status, empanelment_expiry")
+          .select(
+            "id, name, gst_number, status, empanelment_expiry, email:bank_details_json->>email, phone:bank_details_json->>phone",
+          )
           .eq("status", "empanelled")
           .or(
             `empanelment_expiry.is.null,empanelment_expiry.gte.${new Date().toISOString().split("T")[0]}`,
@@ -312,8 +333,11 @@ export default function PurchaseOrders() {
         return;
       }
       const rfqNumber = created.rfq.rfq_number;
+      const chosen = vendorsList.filter((v: any) => quoteVendorIds.includes(v.id));
+      const picked: Record<string, InviteChannel> = {};
+      for (const v of chosen) picked[v.id] = quoteChannelOf(v);
       const sent = await (sendRfq as any)({
-        data: { rfq_id: created.rfq.id, vendor_ids: quoteVendorIds },
+        data: { rfq_id: created.rfq.id, vendor_ids: quoteVendorIds, channels: picked },
       });
       if (!sent.ok) {
         toast({
@@ -325,11 +349,24 @@ export default function PurchaseOrders() {
         navigate({ to: "/procurement/rfqs" });
         return;
       }
-      const { sent: emailed, notice } = await emailQuoteInvites(sent.rfqId, sent.vendors ?? []);
+      // Email in bulk; WhatsApp vendors are sent one by one from the Delivery dialog.
+      const byEmail = chosen.filter((v: any) => picked[v.id] === "email");
+      const { sent: emailed, notice, results } = await emailQuoteInvites(sent.rfqId, byEmail);
+      const vendors: DeliveryVendor[] = chosen.map((v: any) => ({
+        id: v.id,
+        name: v.name,
+        email: v.email,
+        phone: v.phone,
+        channel: picked[v.id],
+        emailResult: results.find((r) => r.id === v.id),
+      }));
+      const waCount = vendors.filter((v) => v.channel === "whatsapp").length;
+      const failed = results.some((r) => !r.ok);
       toast({
         title: "Quote requests sent",
         description: [
           `${rfqNumber} sent to ${sent.sentCount} vendors${emailed ? `, ${emailed} by email` : ""}.`,
+          waCount ? `${waCount} to send on WhatsApp.` : null,
           notice || null,
           "When the quotes are in, award the lowest from the RFQ page.",
         ]
@@ -337,7 +374,9 @@ export default function PurchaseOrders() {
           .join(" "),
       });
       setCreateOpen(false);
-      navigate({ to: "/procurement/rfqs" });
+      if (waCount || failed)
+        setQuoteDelivery({ rfq: { id: sent.rfqId, rfq_number: rfqNumber }, vendors });
+      else navigate({ to: "/procurement/rfqs" });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally {
@@ -366,7 +405,9 @@ export default function PurchaseOrders() {
           });
           return;
         }
-        const approvedRates = Array.isArray(chosenRc.approved_rates_json) ? chosenRc.approved_rates_json : [];
+        const approvedRates = Array.isArray(chosenRc.approved_rates_json)
+          ? chosenRc.approved_rates_json
+          : [];
         const approvedGroups = new Set(
           approvedRates.map((r: any) => r.group?.trim().toLowerCase()).filter(Boolean),
         );
@@ -378,7 +419,11 @@ export default function PurchaseOrders() {
           const descMatches = approvedRates.some((ar: any) => {
             const arDesc = (ar.description || "").trim().toLowerCase();
             const itDesc = (it.description || "").trim().toLowerCase();
-            return arDesc && itDesc && (arDesc === itDesc || itDesc.includes(arDesc) || arDesc.includes(itDesc));
+            return (
+              arDesc &&
+              itDesc &&
+              (arDesc === itDesc || itDesc.includes(arDesc) || arDesc.includes(itDesc))
+            );
           });
           return !groupMatches && !descMatches;
         });
@@ -409,6 +454,7 @@ export default function PurchaseOrders() {
           payment_terms: paymentTerms,
           stores_confirmed: poType === "direct_purchase" ? storesConfirmed : undefined,
           quotes_note: poType === "direct_purchase" ? quotesNote : undefined,
+          justification: poJustification.trim() || null,
         },
       });
 
@@ -432,6 +478,7 @@ export default function PurchaseOrders() {
             ? `PO ${res.po.po_number} is approved on the requisition's authority and ready to issue.`
             : `PO ${res.po.po_number} routed to ${res.routing?.role?.toUpperCase()} for approval.`,
       });
+      setPoJustification("");
       setCreateOpen(false);
       loadData();
     } catch (e: any) {
@@ -503,6 +550,92 @@ export default function PurchaseOrders() {
       loadData();
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
+    } finally {
+      setActing(false);
+    }
+  };
+
+  /** WhatsApp text with a 30-day signed link to the same PO PDF the issue email attaches. */
+  const poWhatsAppMessage = async (po: any, pdfBase64?: string) => {
+    const b64 = pdfBase64 ?? (await buildPoPdf(po)).output("datauristring").split(",")[1];
+    const res = await (sharePoLink as any)({ data: { po_id: po.id, pdf_base64: b64 } });
+    if (!res?.ok) throw new Error(res?.error || "Could not prepare the PO link.");
+    const total = Number(po.total_value || 0).toLocaleString("en-IN");
+    return (
+      `Dear ${po.vendors?.name || "Vendor"},\n\nPlease find Purchase Order ${po.po_number} from AMC Engineering College ` +
+      `(total ₹${total}).\nDownload the PO (link valid for 30 days):\n${res.url}\n\nThank you.`
+    );
+  };
+
+  /** "Issue to Vendor" asks how the vendor gets the PO: email (PDF attached) or WhatsApp (link). */
+  const [issueTarget, setIssueTarget] = useState<any | null>(null);
+  const [issueChannel, setIssueChannel] = useState<InviteChannel>("email");
+  const vendorContact = (po: any) => ({
+    email: po?.vendors?.bank_details_json?.email,
+    phone: po?.vendors?.bank_details_json?.phone,
+  });
+  const openIssueDialog = (po: any) => {
+    setIssueChannel(defaultChannel(vendorContact(po)));
+    setIssueTarget(po);
+  };
+
+  // Must run straight from the click: WhatsApp's tab opens before the awaits.
+  const handleIssueWhatsApp = (po: any) => {
+    setActing(true);
+    let copiesNote = "";
+    openWhatsApp(vendorContact(po).phone, async () => {
+      const res = await (issuePo as any)({ data: { po_id: po.id } });
+      if (!res.ok) throw new Error(res.error);
+      const issued = { ...po, status: "issued" };
+      const b64 = (await buildPoPdf(issued)).output("datauristring").split(",")[1];
+      try {
+        const copies = await (dispatchPoEmail as any)({
+          data: { po_id: po.id, pdf_base64: b64, copies_only: true },
+        });
+        copiesNote = copies?.ok
+          ? copies.copiesCount
+            ? ` Copies emailed to internal stakeholders (${copies.copiesCount}).`
+            : ""
+          : ` Internal copies not emailed: ${copies?.error || "unknown error"}.`;
+      } catch (e: any) {
+        copiesNote = ` Internal copies not emailed: ${e?.message}.`;
+      }
+      try {
+        return await poWhatsAppMessage(issued, b64);
+      } catch (e: any) {
+        throw new Error(
+          `${po.po_number} is issued, but the WhatsApp link failed: ${e.message} Use the PO's WhatsApp button to retry.`,
+        );
+      }
+    })
+      .then(() =>
+        toast({
+          title: "Purchase Order Issued",
+          description: `Order ${po.po_number} issued. WhatsApp opened with the PO link.${copiesNote}`,
+        }),
+      )
+      .catch((e: any) =>
+        toast({ title: "WhatsApp not sent", description: e.message, variant: "destructive" }),
+      )
+      .finally(() => {
+        setActing(false);
+        setIssueTarget(null);
+        loadData();
+      });
+  };
+
+  const handleEmailPoAgain = async (po: any) => {
+    setActing(true);
+    try {
+      const b64 = (await buildPoPdf(po)).output("datauristring").split(",")[1];
+      const mail = await (dispatchPoEmail as any)({ data: { po_id: po.id, pdf_base64: b64 } });
+      toast(
+        mail?.ok
+          ? { title: "PO emailed", description: `${po.po_number} emailed to ${mail.to}.` }
+          : { title: "Email failed", description: mail?.error, variant: "destructive" },
+      );
+    } catch (e: any) {
+      toast({ title: "Email failed", description: e.message, variant: "destructive" });
     } finally {
       setActing(false);
     }
@@ -601,9 +734,14 @@ export default function PurchaseOrders() {
   ).length;
 
   // Part-paid orders are still open (more invoices, or Close PO to release the rest).
-  const poFilterOptions = statusFilterOptions(orders, (o: any) => o.status, ["closed", "cancelled"], {
-    partially_closed: "Part paid",
-  });
+  const poFilterOptions = statusFilterOptions(
+    orders,
+    (o: any) => o.status,
+    ["closed", "cancelled"],
+    {
+      partially_closed: "Part paid",
+    },
+  );
 
   return (
     <Layout>
@@ -655,13 +793,32 @@ export default function PurchaseOrders() {
         {/* PO List */}
         <div className="space-y-4">
           {loading ? (
-            <div className="space-y-3 p-4">{[...Array(4)].map((_, i) => (<Skeleton key={i} className="h-20 w-full rounded-xl" />))}</div>
+            <div className="space-y-3 p-4">
+              {[...Array(4)].map((_, i) => (
+                <Skeleton key={i} className="h-20 w-full rounded-xl" />
+              ))}
+            </div>
           ) : orders.length === 0 ? (
             <Card className="border-slate-100 shadow-none">
               <div className="flex flex-col items-center justify-center py-14 text-center px-8">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-14 h-14 mb-4 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5" /></svg>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="w-14 h-14 mb-4 text-slate-300"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.5}
+                    d="M9 17v-2m3 2v-4m3 4v-6M3 21h18M3 10.5L12 3l9 7.5"
+                  />
+                </svg>
                 <p className="text-base font-semibold text-slate-500">No data found</p>
-                <p className="text-sm text-slate-400 mt-1">No Purchase Orders created yet. Create one from an approved Comparative Statement.</p>
+                <p className="text-sm text-slate-400 mt-1">
+                  No Purchase Orders created yet. Create one from an approved Comparative Statement.
+                </p>
               </div>
             </Card>
           ) : (
@@ -670,12 +827,29 @@ export default function PurchaseOrders() {
               if (filteredOrders.length === 0)
                 return (
                   <Card className="border-slate-100 shadow-none">
-                <div className="flex flex-col items-center justify-center py-12 text-center px-8">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-10 h-10 mb-3 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" /></svg>
-                  <p className="text-sm font-semibold text-slate-500">No results match this filter</p>
-                  <p className="text-xs text-slate-400 mt-1">No purchase orders match this filter. Choose History or All to see others.</p>
-                </div>
-              </Card>
+                    <div className="flex flex-col items-center justify-center py-12 text-center px-8">
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="w-10 h-10 mb-3 text-slate-300"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth={1.5}
+                          d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                        />
+                      </svg>
+                      <p className="text-sm font-semibold text-slate-500">
+                        No results match this filter
+                      </p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        No purchase orders match this filter. Choose History or All to see others.
+                      </p>
+                    </div>
+                  </Card>
                 );
               const startIndex = (pagination.page - 1) * pagination.pageSize;
               const paginatedOrders = filteredOrders.slice(
@@ -707,9 +881,16 @@ export default function PurchaseOrders() {
                                 <Badge className={getStatusBadge(po.status)}>
                                   {po.status?.toUpperCase()}
                                 </Badge>
-                                {Boolean((po.po_type && po.po_type !== "regular") || (po.type && po.type !== "regular")) && (
+                                {Boolean(
+                                  (po.po_type && po.po_type !== "regular") ||
+                                  (po.type && po.type !== "regular"),
+                                ) && (
                                   <Badge variant="outline" className="text-xs capitalize">
-                                    {((po.po_type && po.po_type !== "regular" ? po.po_type : po.type) as string).replace("_", " ")}
+                                    {(
+                                      (po.po_type && po.po_type !== "regular"
+                                        ? po.po_type
+                                        : po.type) as string
+                                    ).replace("_", " ")}
                                   </Badge>
                                 )}
                                 {pr?.is_emergency && (
@@ -785,7 +966,7 @@ export default function PurchaseOrders() {
                                   auth.hasRole("procurement_executive")) && (
                                   <Button
                                     size="sm"
-                                    onClick={() => handleIssuePo(po)}
+                                    onClick={() => openIssueDialog(po)}
                                     disabled={acting}
                                     className="bg-[#0B1437] hover:bg-[#111f54] text-white gap-1 text-xs rounded-full"
                                   >
@@ -795,18 +976,47 @@ export default function PurchaseOrders() {
 
                               {(isIssued || po.status === "partially_closed") &&
                                 (auth.hasRole("admin") ||
-                                  auth.hasRole("procurement_officer")) && (
+                                  auth.hasRole("procurement_officer") ||
+                                  auth.hasRole("procurement_executive")) && (
+                                  <>
+                                    <WhatsAppButtons
+                                      phone={po.vendors?.bank_details_json?.phone}
+                                      getMessage={() => poWhatsAppMessage(po)}
+                                    />
+                                    {isIssued &&
+                                      (auth.hasRole("admin") ||
+                                        auth.hasRole("procurement_officer")) && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 px-3 text-xs gap-1"
+                                          disabled={acting || !vendorContact(po).email}
+                                          title={
+                                            vendorContact(po).email
+                                              ? `Email the PO PDF to ${vendorContact(po).email} again`
+                                              : "No email on file (Vendor Master)"
+                                          }
+                                          onClick={() => handleEmailPoAgain(po)}
+                                        >
+                                          <Mail className="w-3.5 h-3.5" /> Email PO again
+                                        </Button>
+                                      )}
+                                  </>
+                                )}
+
+                              {(isIssued || po.status === "partially_closed") &&
+                                (auth.hasRole("admin") || auth.hasRole("procurement_officer")) && (
                                   <>
                                     {/* Emergency orders can't be amended (DECISIONS Q16) */}
                                     {isIssued && !pr?.is_emergency && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => handleOpenAmend(po)}
-                                      className="gap-1 text-xs border-amber-600 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-950 dark:border-amber-500/60 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-900/60 dark:hover:text-amber-100 transition-colors"
-                                    >
-                                      <FileEdit className="w-3.5 h-3.5" /> Amend
-                                    </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => handleOpenAmend(po)}
+                                        className="gap-1 text-xs border-amber-600 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-950 dark:border-amber-500/60 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-900/60 dark:hover:text-amber-100 transition-colors"
+                                      >
+                                        <FileEdit className="w-3.5 h-3.5" /> Amend
+                                      </Button>
                                     )}
                                     <Button
                                       size="sm"
@@ -824,6 +1034,7 @@ export default function PurchaseOrders() {
                         </CardHeader>
 
                         <CardContent className="p-4 sm:p-6 space-y-4">
+                          <ProcurementTimeline steps={buildPoSteps(po)} compact />
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 dark:bg-slate-900/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800">
                             <div>
                               <span className="text-slate-400 block font-medium">Base Price:</span>
@@ -972,7 +1183,11 @@ export default function PurchaseOrders() {
                       </SelectTrigger>
                       <SelectContent>
                         {approvedCss.length === 0 ? (
-                          <SelectItem value="_no_cs" disabled className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center">
+                          <SelectItem
+                            value="_no_cs"
+                            disabled
+                            className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center"
+                          >
                             No approved Comparative Statements found
                           </SelectItem>
                         ) : (
@@ -1015,7 +1230,11 @@ export default function PurchaseOrders() {
                       </SelectTrigger>
                       <SelectContent>
                         {activeRateContracts.length === 0 ? (
-                          <SelectItem value="_none" disabled className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center">
+                          <SelectItem
+                            value="_none"
+                            disabled
+                            className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center"
+                          >
                             No EVP-approved rate contracts in force
                           </SelectItem>
                         ) : (
@@ -1092,7 +1311,11 @@ export default function PurchaseOrders() {
                       </SelectTrigger>
                       <SelectContent>
                         {approvedPrs.filter((p) => p.category === "small_value").length === 0 ? (
-                          <SelectItem value="_none" disabled className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center">
+                          <SelectItem
+                            value="_none"
+                            disabled
+                            className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center"
+                          >
                             No approved small-value requisitions without a PO
                           </SelectItem>
                         ) : (
@@ -1124,24 +1347,36 @@ export default function PurchaseOrders() {
                           {vendorsList
                             .filter((v: any) => v.status === "empanelled")
                             .map((v: any) => (
-                              <label
+                              <div
                                 key={v.id}
-                                className="flex items-center gap-2 px-3 py-2 text-sm cursor-pointer hover:bg-muted/50"
+                                className="flex items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-muted/50"
                               >
-                                <input
-                                  type="checkbox"
-                                  className="h-4 w-4 accent-indigo-600"
-                                  checked={quoteVendorIds.includes(v.id)}
-                                  onChange={(e) =>
-                                    setQuoteVendorIds((ids) =>
-                                      e.target.checked
-                                        ? [...ids, v.id]
-                                        : ids.filter((id) => id !== v.id),
-                                    )
-                                  }
-                                />
-                                <span className="truncate">{v.name}</span>
-                              </label>
+                                <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    className="h-4 w-4 accent-indigo-600"
+                                    checked={quoteVendorIds.includes(v.id)}
+                                    onChange={(e) =>
+                                      setQuoteVendorIds((ids) =>
+                                        e.target.checked
+                                          ? [...ids, v.id]
+                                          : ids.filter((id) => id !== v.id),
+                                      )
+                                    }
+                                  />
+                                  <span className="truncate">{v.name}</span>
+                                </label>
+                                {quoteVendorIds.includes(v.id) && (
+                                  <ChannelToggle
+                                    value={quoteChannelOf(v)}
+                                    email={v.email}
+                                    phone={v.phone}
+                                    onChange={(c) =>
+                                      setQuoteChannels((prev) => ({ ...prev, [v.id]: c }))
+                                    }
+                                  />
+                                )}
+                              </div>
                             ))}
                         </div>
                       </div>
@@ -1180,7 +1415,11 @@ export default function PurchaseOrders() {
                           </SelectTrigger>
                           <SelectContent>
                             {vendorsList.length === 0 ? (
-                              <SelectItem value="_no_vendor" disabled className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center">
+                              <SelectItem
+                                value="_no_vendor"
+                                disabled
+                                className="text-slate-700 dark:text-slate-300 font-medium text-xs py-2 text-center"
+                              >
                                 No empanelled vendors found
                               </SelectItem>
                             ) : (
@@ -1319,6 +1558,16 @@ export default function PurchaseOrders() {
                     </div>
                   </div>
 
+                  <div className="space-y-1">
+                    <Label>Justification / Procurement Notes (Optional)</Label>
+                    <Textarea
+                      value={poJustification}
+                      onChange={(e) => setPoJustification(e.target.value)}
+                      placeholder="Optional business justification, urgency context, or special terms for EVP & Audit visibility..."
+                      rows={2}
+                    />
+                  </div>
+
                   {recentPoForVendor && (
                     <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
@@ -1446,6 +1695,67 @@ export default function PurchaseOrders() {
         {/* Formal Institutional Print Preview & PDF Modal */}
         <PoPrintPreviewModal open={printOpen} onOpenChange={setPrintOpen} po={selectedPoForPrint} />
 
+        <InviteDeliveryDialog
+          open={!!quoteDelivery}
+          onOpenChange={(o) => {
+            if (!o) {
+              setQuoteDelivery(null);
+              navigate({ to: "/procurement/rfqs" });
+            }
+          }}
+          rfq={quoteDelivery?.rfq ?? null}
+          vendors={quoteDelivery?.vendors ?? []}
+          title="Send quote requests"
+        />
+
+        <Dialog open={!!issueTarget} onOpenChange={(o) => !o && !acting && setIssueTarget(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Issue {issueTarget?.po_number} to vendor</DialogTitle>
+              <DialogDescription>
+                How should {issueTarget?.vendors?.name || "the vendor"} receive the PO? The HOD,
+                Stores and Finance copies are emailed either way.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex items-center justify-between gap-3 py-2">
+              <span className="text-sm text-slate-700 dark:text-slate-300">
+                {issueChannel === "email"
+                  ? `Email with the PDF attached${vendorContact(issueTarget).email ? ` to ${vendorContact(issueTarget).email}` : ""}`
+                  : "WhatsApp chat with a 30-day PDF link"}
+              </span>
+              <ChannelToggle
+                value={issueChannel}
+                onChange={setIssueChannel}
+                email={vendorContact(issueTarget).email}
+                phone={vendorContact(issueTarget).phone}
+                disabled={acting}
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setIssueTarget(null)} disabled={acting}>
+                Cancel
+              </Button>
+              <Button
+                disabled={acting}
+                className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold gap-1"
+                onClick={() => {
+                  const po = issueTarget;
+                  if (issueChannel === "whatsapp") return handleIssueWhatsApp(po);
+                  setIssueTarget(null);
+                  handleIssuePo(po);
+                }}
+              >
+                <Send className="w-3.5 h-3.5" />
+                {acting
+                  ? "Issuing..."
+                  : issueChannel === "email"
+                    ? "Issue & email"
+                    : "Issue & send on WhatsApp"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* Confirmation Modal to prevent accidental PO approval */}
         <AlertDialog open={!!poToApprove} onOpenChange={(open) => !open && setPoToApprove(null)}>
           <AlertDialogContent>
@@ -1501,7 +1811,8 @@ export default function PurchaseOrders() {
                     <span className="font-mono font-bold text-slate-900 dark:text-white">
                       {poToClose?.po_number}
                     </span>
-                    ? Any unfulfilled lines or unused budget commitments will be automatically released back to the department.
+                    ? Any unfulfilled lines or unused budget commitments will be automatically
+                    released back to the department.
                   </p>
                 </div>
               </AlertDialogDescription>

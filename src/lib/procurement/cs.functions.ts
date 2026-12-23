@@ -30,6 +30,8 @@ export type PrepareCsInput = {
   negotiation_notes?: string | null;
   price_reasonableness_notes?: string | null;
   line_scores?: LineScoreInput[];
+  special_case?: boolean;
+  special_case_justification?: string | null;
 };
 
 export type ApproveCsInput = {
@@ -77,7 +79,7 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     // 1. Fetch RFQ & PR details with service role
     const { data: rfq, error: rfqErr } = await supabaseAdmin
       .from("rfqs")
-      .select("id, rfq_number, pr_id, required_min_quotations, status")
+      .select("id, rfq_number, pr_id, required_min_quotations, status, notes")
       .eq("id", data.rfq_id)
       .single();
 
@@ -127,11 +129,31 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
     const minRequired = Number(rfq.required_min_quotations || 3);
 
     if (compliantVendors.length < minRequired) {
-      return {
-        ok: false as const,
-        error: `A Comparative Statement needs at least ${minRequired} technically compliant quotations; ${compliantVendors.length} received so far.`,
-        code: "insufficient_compliant_quotes",
-      };
+      if (data.special_case && compliantVendors.length >= 1) {
+        const just = (data.special_case_justification || "").trim();
+        if (!just) {
+          return {
+            ok: false as const,
+            error: "Please provide a Special Case justification for proceeding with fewer than 3 quotations.",
+            code: "special_case_justification_required",
+          };
+        }
+        const { formatSpecialCaseNotes } = await import("@/lib/procurement/specialCase");
+        await supabaseAdmin
+          .from("rfqs")
+          .update({
+            required_min_quotations: Math.min(2, compliantVendors.length),
+            notes: formatSpecialCaseNotes(just, rfq.notes),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", rfq.id);
+      } else {
+        return {
+          ok: false as const,
+          error: `A Comparative Statement needs at least ${minRequired} technically compliant quotations; ${compliantVendors.length} received so far.`,
+          code: "insufficient_compliant_quotes",
+        };
+      }
     }
 
     // 3. Find lowest priced compliant vendor
@@ -471,7 +493,7 @@ export const listComparativeStatements = createServerFn({ method: "GET" })
         `
         *,
         rfqs (
-          id, rfq_number, required_min_quotations, status,
+          id, rfq_number, required_min_quotations, status, notes,
           purchase_requisitions (
             id, pr_number, category, scope, estimated_value, justification,
             departments (id, name),

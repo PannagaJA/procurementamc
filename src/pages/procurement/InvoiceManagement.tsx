@@ -7,6 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildInvoiceSteps } from "@/lib/procurement/lifecycleProgress";
 import {
   Dialog,
   DialogContent,
@@ -145,6 +148,9 @@ export default function InvoiceManagement() {
       }
     }
   }, [selectedPoId, pos, grns]);
+
+  const [confirmInvoiceOpen, setConfirmInvoiceOpen] = useState(false);
+  const [confirmPayOpen, setConfirmPayOpen] = useState(false);
 
   const handleSubmitInvoice = async () => {
     if (!selectedPoId || !invoiceNumber.trim() || Number(invoiceAmount) <= 0) {
@@ -558,6 +564,7 @@ export default function InvoiceManagement() {
                           </div>
                         </CardHeader>
                         <CardContent className="pt-4 text-sm space-y-3">
+                          <ProcurementTimeline steps={buildInvoiceSteps(inv)} compact />
                           {/* Visual Three-Way Match Comparator */}
                           <div className="p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
                             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -912,7 +919,7 @@ export default function InvoiceManagement() {
                 Cancel
               </Button>
               <Button
-                onClick={handleSubmitInvoice}
+                onClick={() => setConfirmInvoiceOpen(true)}
                 disabled={submitting || !selectedPoId || !invoiceNumber.trim()}
                 className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-bold"
               >
@@ -997,7 +1004,7 @@ export default function InvoiceManagement() {
                 Cancel
               </Button>
               <Button
-                onClick={handleRecordPayment}
+                onClick={() => setConfirmPayOpen(true)}
                 disabled={paying || Number(payAmount) <= 0}
                 className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full"
               >
@@ -1006,6 +1013,32 @@ export default function InvoiceManagement() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <ConfirmActionDialog
+          open={confirmInvoiceOpen}
+          onOpenChange={setConfirmInvoiceOpen}
+          title="Confirm Invoice Submission"
+          description={`Submit invoice ${invoiceNumber || ""} for ₹${Number(invoiceAmount || 0).toLocaleString("en-IN")} and run Three-Way Match?`}
+          confirmLabel="Confirm & Submit"
+          loading={submitting}
+          onConfirm={async () => {
+            setConfirmInvoiceOpen(false);
+            await handleSubmitInvoice();
+          }}
+        />
+
+        <ConfirmActionDialog
+          open={confirmPayOpen}
+          onOpenChange={setConfirmPayOpen}
+          title="Confirm Payment Disbursement"
+          description={`Release payment of ₹${Number(payAmount || 0).toLocaleString("en-IN")} for invoice ${activeInvoice?.invoice_number || ""}?`}
+          confirmLabel="Release Payment"
+          loading={paying}
+          onConfirm={async () => {
+            setConfirmPayOpen(false);
+            await handleRecordPayment();
+          }}
+        />
 
         {/* Direct General Ledger (Tally / SAP) Accounting Connector Modal */}
         <GlAccountingModal

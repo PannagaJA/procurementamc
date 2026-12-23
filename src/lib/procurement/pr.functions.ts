@@ -91,13 +91,16 @@ export const createPr = createServerFn({ method: "POST" })
     const { normalizeCategory } = await import("@/lib/procurement/authorityMatrix");
     const { ProcurementRuleError } = await import("@/server/procurement/errors");
     const roles = await getCallerRoles(db, context.userId);
+    const { isReadOnlyUser } = await import("@/lib/roleAliases");
+    if (isReadOnlyUser(roles.map((r) => r.role)))
+      return { ok: false as const, error: "Your role has read-only access." };
 
     const linesRaw = data.line_items ?? [];
     const computedTotal = linesRaw.reduce((sum, item) => {
       const net = Math.max(0, Number(item.qty_required || 0) - Number(item.qty_in_stock || 0));
       return sum + net * Number(item.est_unit_price || 0);
     }, 0);
-    const value = computedTotal > 0 ? computedTotal : (Number(data.estimated_value) || 0);
+    const value = computedTotal > 0 ? computedTotal : Number(data.estimated_value) || 0;
     const canonicalCat = normalizeCategory(data.category);
 
     if (data.is_emergency) {
@@ -294,7 +297,7 @@ async function decide(
   context: any,
   data: DecisionInput,
   stage: string,
-  decision: "reviewed" | "approved" | "rejected" | "escalated",
+  decision: "reviewed" | "approved" | "rejected" | "escalated" | "returned",
   nextStatus: string,
 ) {
   const db = context.supabase as any;
@@ -374,11 +377,14 @@ async function decide(
     return { ok: false as const, error: e.message };
   }
 
-  if (decision === "rejected" && (!data.remarks || !data.remarks.trim())) {
+  if ((decision === "rejected" || decision === "returned") && (!data.remarks || !data.remarks.trim())) {
     return {
       ok: false as const,
-      error: "Enter a reason for rejecting this requisition.",
-      code: "rejection_remarks_required",
+      error:
+        decision === "returned"
+          ? "Enter revision notes explaining what needs to be changed."
+          : "Enter a reason for rejecting this requisition.",
+      code: decision === "returned" ? "revision_remarks_required" : "rejection_remarks_required",
     };
   }
 
@@ -414,12 +420,26 @@ async function decide(
     decision = "escalated";
   }
 
+  const returnUpdate =
+    decision === "returned"
+      ? {
+          current_approver_role: null,
+          routing_reason: `Returned for Revision: ${data.remarks?.trim() || ""}`,
+        }
+      : {};
+
   const { error: upErr } = await (supabaseAdmin as any)
     .from("purchase_requisitions")
     .update({
       status: nextStatus,
-      current_approver_role: decision === "escalated" ? "evp" : pr.current_approver_role,
+      current_approver_role:
+        decision === "escalated"
+          ? "evp"
+          : decision === "returned"
+            ? null
+            : pr.current_approver_role,
       ...budgetUpdate,
+      ...returnUpdate,
     })
     .eq("id", pr.id);
   if (upErr) return { ok: false as const, error: upErr.message };
@@ -497,3 +517,199 @@ export const escalateToEvp = createServerFn({ method: "POST" })
   .handler(({ data, context }) =>
     decide(context, data, "evp_escalation", "escalated", "escalated_to_evp"),
   );
+
+export const sendBackPr = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: DecisionInput) => input)
+  .handler(({ data, context }) =>
+    decide(context, data, "revision_requested", "returned", "draft"),
+  );
+
+export type ResubmitPrInput = CreatePrInput & { pr_id: string };
+
+export const resubmitPr = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: ResubmitPrInput) => input)
+  .handler(async ({ data, context }) => {
+    const db = context.supabase as any;
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { getCallerRoles } = await import("@/server/procurement/roles");
+    const roles = await getCallerRoles(db, context.userId);
+    const isAdmin = roles.some((r) => r.role === "admin");
+
+    const { data: existing, error: fetchErr } = await (supabaseAdmin as any)
+      .from("purchase_requisitions")
+      .select("id, pr_number, requested_by, status")
+      .eq("id", data.pr_id)
+      .single();
+    if (fetchErr || !existing) {
+      return { ok: false as const, error: "Requisition not found.", code: "not_found" };
+    }
+    if (existing.requested_by !== context.userId && !isAdmin) {
+      return { ok: false as const, error: "Only the requester can resubmit this PR.", code: "forbidden" };
+    }
+    if (existing.status !== "draft") {
+      return {
+        ok: false as const,
+        error: `Only returned/draft requisitions can be resubmitted (current status: ${existing.status}).`,
+        code: "invalid_status",
+      };
+    }
+
+    const canonicalCat = normalizeCategory(data.category);
+    const { ITEM_GROUPS, itemGroupLabel } = await import("@/lib/procurement/itemGroups");
+    const validGroups: string[] = ITEM_GROUPS.map((g) => g.id);
+    const lines = data.line_items ?? [];
+    const missing = lines.find((l) => !validGroups.includes(l.item_group));
+    if (missing) {
+      return {
+        ok: false as const,
+        error: `Choose an item group for "${missing.description || "each line"}".`,
+        code: "item_group_required",
+      };
+    }
+    if (canonicalCat === "small_value") {
+      const cover = await rateContractCover(lines.map((l) => l.item_group));
+      const [group, rc] = Object.entries(cover)[0] ?? [];
+      if (group && rc) {
+        return {
+          ok: false as const,
+          error: `${itemGroupLabel(group)} is covered by rate contract ${rc.contract_number} (valid to ${rc.valid_to}). Raise this as Routine Consumables (Rate Contract), not a small-value direct purchase.`,
+          code: "rate_contract_applies",
+        };
+      }
+    }
+
+    const value = lines.length
+      ? lines.reduce(
+          (sum, i) =>
+            sum +
+            Math.max(0, Number(i.qty_required || 0) - Number(i.qty_in_stock || 0)) *
+              Number(i.est_unit_price || 0),
+          0,
+        )
+      : Number(data.estimated_value) || 0;
+
+    if (!Number.isFinite(value) || value <= 0) {
+      return {
+        ok: false as const,
+        error: "Estimated value must be greater than zero.",
+        code: "invalid_value",
+      };
+    }
+
+    const { prBudgetCheck, budgetHeadForCategory } = await import("@/server/procurement/budget");
+    const budget = data.is_emergency
+      ? ({ ok: true, status: "none", headId: null, balance: null, code: undefined } as const)
+      : await prBudgetCheck(supabaseAdmin as any, {
+          headId: await budgetHeadForCategory(supabaseAdmin as any, data.department_id, canonicalCat),
+          departmentId: data.department_id,
+          amount: value,
+        });
+    if (!budget.ok) return budget;
+    if (
+      budget.status === "over" &&
+      !data.budget_justification?.trim() &&
+      !data.reappropriation_ref?.trim()
+    ) {
+      return {
+        ok: false as const,
+        error: `This is more than the budget balance (Rs. ${Number(budget.balance).toLocaleString("en-IN")}). Give a justification or re-appropriation reference.`,
+        code: "budget_justification_required",
+      };
+    }
+
+    const resolved = await resolve(db, canonicalCat, data.department_id, value);
+    const approverRole = await independentApprover(
+      existing.requested_by || context.userId,
+      data.department_id,
+      resolved.role,
+    );
+    const routingReason =
+      approverRole === resolved.role
+        ? resolved.reason
+        : `${resolved.reason} Routed to the ${roleLabel(approverRole)} because the requester holds the ${roleLabel(resolved.role)} role.`;
+
+    const { data: updatedPr, error: upErr } = await (supabaseAdmin as any)
+      .from("purchase_requisitions")
+      .update({
+        department_id: data.department_id,
+        category: canonicalCat,
+        scope: data.scope,
+        status: "submitted",
+        budget_head: budget.status === "none" ? (data.budget_head ?? null) : (budget.code ?? null),
+        budget_head_id: budget.headId,
+        budget_status: budget.status,
+        budget_justification: data.budget_justification?.trim() || null,
+        reappropriation_ref: data.reappropriation_ref?.trim() || null,
+        estimated_value: value,
+        is_recurring: data.is_recurring,
+        recurring_frequency: data.recurring_frequency,
+        is_emergency: data.is_emergency,
+        justification: data.justification,
+        market_survey_notes: data.market_survey_notes,
+        current_approver_role: approverRole,
+        routing_reason: routingReason,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .select("id, pr_number, status")
+      .single();
+
+    if (upErr) return { ok: false as const, error: upErr.message, code: "update_failed" };
+
+    // Replace line items cleanly
+    await (supabaseAdmin as any).from("pr_line_items").delete().eq("pr_id", existing.id);
+    const items = (data.line_items ?? []).filter((i) => i.description?.trim());
+    if (items.length) {
+      const { error: liErr } = await (supabaseAdmin as any).from("pr_line_items").insert(
+        items.map((i) => ({
+          pr_id: existing.id,
+          description: i.description,
+          unit: i.unit,
+          qty_required: i.qty_required,
+          qty_in_stock: i.qty_in_stock,
+          net_qty_to_procure: Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)),
+          est_unit_price: i.est_unit_price,
+          item_group: i.item_group,
+          est_total:
+            Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)) * Number(i.est_unit_price),
+        })),
+      );
+      if (liErr) return { ok: false as const, error: liErr.message, code: "line_items_failed" };
+    }
+
+    await (supabaseAdmin as any).from("pr_approvals").insert({
+      pr_id: existing.id,
+      stage: "resubmission",
+      approver_role: approverRole,
+      approver_id: context.userId,
+      decision: "resubmitted",
+      remarks: `Revised & resubmitted (${resolved.reason})`,
+    });
+
+    import("@/server/email/notificationDispatcher")
+      .then(({ notifyApproversForPr }) =>
+        notifyApproversForPr({
+          prNumber: updatedPr.pr_number,
+          role: approverRole,
+          estimatedValue: value,
+          category: data.category,
+          departmentId: data.department_id,
+        }),
+      )
+      .catch((e) => console.warn("[Email] PR resubmission dispatch failed:", e));
+
+    return {
+      ok: true as const,
+      pr: updatedPr,
+      routing: {
+        role: approverRole,
+        escalate: resolved.escalate,
+        reason: routingReason,
+        budgetStatus: budget.status,
+        minQuotations: resolved.minQuotations,
+        requiresRateContract: resolved.requiresRateContract,
+      },
+    };
+  });

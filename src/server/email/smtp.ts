@@ -43,7 +43,10 @@ export async function sendMail(opts: SendMailOptions) {
   try {
     const transporter = getMailTransporter();
     if (!transporter) {
-      return { ok: false, error: "Email isn't configured: set SMTP_USER and SMTP_PASS on the server." };
+      return {
+        ok: false,
+        error: "Email isn't configured: set SMTP_USER and SMTP_PASS on the server.",
+      };
     }
     const info = await transporter.sendMail({
       from: DEFAULT_FROM,
@@ -57,9 +60,12 @@ export async function sendMail(opts: SendMailOptions) {
     console.log(`[SMTP] Email sent successfully to ${opts.to}. MessageId: ${info.messageId}`);
     return { ok: true, messageId: info.messageId };
   } catch (error: any) {
-    const isBadCreds = error?.message?.includes("535") || error?.message?.includes("BadCredentials");
+    const isBadCreds =
+      error?.message?.includes("535") || error?.message?.includes("BadCredentials");
     if (isBadCreds) {
-      console.warn("[SMTP] Notice: Email not dispatched because SMTP credentials in .env are not accepted by provider. (Continuing without email notification).");
+      console.warn(
+        "[SMTP] Notice: Email not dispatched because SMTP credentials in .env are not accepted by provider. (Continuing without email notification).",
+      );
     } else {
       console.error("[SMTP] Error sending email:", error?.message || error);
     }
@@ -83,6 +89,34 @@ function wrapTemplate(title: string, bodyContent: string, footerNote?: string): 
         <p style="margin: 0;">AMC Engineering College, 18th K.M. Bannerghatta Main Road, Bengaluru – 560083</p>
         <p style="margin: 4px 0 0;">${footerNote || "This is an automated system dispatch. Please do not reply directly to this mailbox."}</p>
       </div>
+    </div>
+  `;
+}
+
+function vendorTermsFooter() {
+  const base = (process.env.VITE_PUBLIC_APP_URL || "https://procurementamc.vercel.app").replace(
+    /\/$/,
+    "",
+  );
+  const termsUrl = `${base}/vendor-terms`;
+  const sopUrl = `${base}/draft-p2p-sop-v2.pdf`;
+  return `
+    <div style="margin-top: 24px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; color: #475569;">
+      <p style="margin: 0 0 6px; font-weight: 600; color: #0f172a;">
+        Terms, Conditions &amp; Mandatory Vendor Documents
+      </p>
+      <p style="margin: 0 0 8px;">
+        By participating in empanelment or RFQ bidding, you agree to AMC Institutions' P2P SOP terms and mandatory documentation requirements (GST, PAN, Bank/Cancelled Cheque, Delivery &amp; 3-Way Match).
+      </p>
+      <p style="margin: 0;">
+        <a href="${termsUrl}" target="_blank" style="color: #2563eb; font-weight: 600; text-decoration: underline;">
+          View Vendor Terms &amp; Required Documents
+        </a>
+        &nbsp;|&nbsp;
+        <a href="${sopUrl}" target="_blank" style="color: #2563eb; text-decoration: underline;">
+          Download P2P SOP (PDF)
+        </a>
+      </p>
     </div>
   `;
 }
@@ -120,6 +154,7 @@ export async function sendRfqInvitationEmail(params: {
     <p style="font-size: 12px; color: #ef4444; margin-top: 20px;">
       * Security Notice: This link contains your secure, vendor-isolated verification token. Do not forward or share this link.
     </p>
+    ${vendorTermsFooter()}
   `;
 
   return sendMail({
@@ -140,6 +175,8 @@ export async function sendPoIssuedEmail(params: {
   deliveryTimeline?: string | null;
   pdfBase64?: string;
   internalCopies?: string[];
+  /** The vendor got the PO another way (WhatsApp): send only the internal copies. */
+  copiesOnly?: boolean;
 }) {
   const formattedTotal = Number(params.totalValue || 0).toLocaleString("en-IN");
   const content = `
@@ -166,11 +203,15 @@ export async function sendPoIssuedEmail(params: {
       ]
     : undefined;
 
-  // Send to vendor
+  const copies =
+    params.internalCopies && params.internalCopies.length > 0 ? params.internalCopies : undefined;
+  if (params.copiesOnly && !copies) return { ok: true as const };
+
+  // Send to vendor (or, when the vendor was sent the PO on WhatsApp, only the internal copies)
   const vendorResult = await sendMail({
-    to: params.vendorEmail,
-    cc: params.internalCopies && params.internalCopies.length > 0 ? params.internalCopies : undefined,
-    subject: `[Purchase Order] ${params.poNumber} — AMC Engineering College`,
+    to: params.copiesOnly ? copies! : params.vendorEmail,
+    cc: params.copiesOnly ? undefined : copies,
+    subject: `${params.copiesOnly ? "[Copy] " : ""}[Purchase Order] ${params.poNumber} — AMC Engineering College`,
     html: wrapTemplate("Official Purchase Order Notification", content),
     attachments,
   });
@@ -233,7 +274,11 @@ export async function sendDecisionNoticeEmail(params: {
 }) {
   const isApproved = params.decision === "approved";
   const badgeColor = isApproved ? "#16a34a" : "#dc2626";
-  const statusLabel = isApproved ? "APPROVED" : params.decision === "returned_for_clarification" ? "RETURNED FOR CLARIFICATION" : "REJECTED";
+  const statusLabel = isApproved
+    ? "APPROVED"
+    : params.decision === "returned_for_clarification"
+      ? "RETURNED FOR CLARIFICATION"
+      : "REJECTED";
 
   const content = `
     <p>Dear Requester / Stakeholder,</p>
@@ -293,12 +338,17 @@ export async function sendVendorEmpanelmentEmail(params: {
       <p>Pursuant to institutional rules, your firm is barred from participating in upcoming RFQs or receiving fresh Purchase Orders.</p>
     `;
 
+  const htmlContent = `${content}${vendorTermsFooter()}`;
+
   return sendMail({
     to: params.vendorEmail,
     subject: isEmpanelled
       ? `[Empanelment Approved] Welcome to AMC Engineering College Approved Vendor List`
       : `[Debarment Notice] Performance Review Determination — AMC Engineering College`,
-    html: wrapTemplate(isEmpanelled ? "Vendor Empanelment Confirmation" : "Vendor Debarment Notification", content),
+    html: wrapTemplate(
+      isEmpanelled ? "Vendor Empanelment Confirmation" : "Vendor Debarment Notification",
+      htmlContent,
+    ),
   });
 }
 

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -34,6 +35,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { ProcurementTimeline } from "@/components/procurement/ProcurementTimeline";
+import { buildPrLifecycleSteps } from "@/lib/procurement/lifecycleProgress";
+import { getPrLifecycle } from "@/lib/procurement/lifecycle.functions";
 import {
   Plus,
   Trash2,
@@ -57,7 +61,7 @@ import {
   formatRoleTitle,
   fetchMonthlySpendBreakdown,
 } from "@/lib/procurement/authorityMatrix";
-import { createPr, rateContractCoverage } from "@/lib/procurement/pr.functions";
+import { createPr, resubmitPr, rateContractCoverage } from "@/lib/procurement/pr.functions";
 import { ITEM_GROUPS, itemGroupLabel } from "@/lib/procurement/itemGroups";
 import { listPrBudgetHeads } from "@/lib/procurement/budget.functions";
 import { isOverBudget } from "@/lib/procurement/budgetLedger";
@@ -123,7 +127,86 @@ export default function RaiseRequisition() {
     },
   ]);
 
-  const { departmentId: userDeptId } = useAuth();
+  const { departmentId: userDeptId, userId } = useAuth();
+  const [myPrs, setMyPrs] = useState<any[]>([]);
+  const [activeTab, setActiveTab] = useState<"raise" | "raised">("raise");
+  const [editingPrId, setEditingPrId] = useState<string | null>(null);
+  const [editingPrNumber, setEditingPrNumber] = useState<string | null>(null);
+  const [trackOpen, setTrackOpen] = useState(false);
+  const [trackLoading, setTrackLoading] = useState(false);
+  const [trackData, setTrackData] = useState<{ pr: any; linked?: any } | null>(null);
+
+  const loadMyPrs = async (uid: string | null | undefined) => {
+    if (!uid) return;
+    const { data } = await supabase
+      .from("purchase_requisitions")
+      .select(
+        `
+        id, pr_number, department_id, category, scope, estimated_value, status,
+        current_approver_role, routing_reason, justification, market_survey_notes,
+        is_recurring, recurring_frequency, is_emergency, budget_justification, reappropriation_ref,
+        created_at, updated_at,
+        pr_line_items (id, description, unit, qty_required, qty_in_stock, est_unit_price, item_group),
+        pr_approvals (decision, remarks, decided_at, approver_role)
+      `,
+      )
+      .eq("requested_by", uid)
+      .order("created_at", { ascending: false })
+      .limit(15);
+    setMyPrs(data || []);
+  };
+
+  const handleStartEditPr = (pr: any) => {
+    setEditingPrId(pr.id);
+    setEditingPrNumber(pr.pr_number);
+    if (pr.department_id) setDepartmentId(pr.department_id);
+    if (pr.category) setCategory(pr.category);
+    if (pr.scope === "academic" || pr.scope === "operational") setScope(pr.scope);
+    setIsEmergency(Boolean(pr.is_emergency));
+    setIsRecurring(Boolean(pr.is_recurring));
+    setRecurringFrequency(pr.recurring_frequency || "");
+    setJustification(pr.justification || "");
+    setMarketSurveyNotes(pr.market_survey_notes || "");
+    setBudgetJustification(pr.budget_justification || "");
+    setReappropriationRef(pr.reappropriation_ref || "");
+    const lines = (pr.pr_line_items || []).map((li: any, idx: number) => ({
+      id: li.id || String(idx + 1),
+      description: li.description || "",
+      unit: li.unit || "pcs",
+      qty_required: Number(li.qty_required || 1),
+      qty_in_stock: Number(li.qty_in_stock || 0),
+      est_unit_price: Number(li.est_unit_price || 0),
+      item_group: li.item_group || "",
+    }));
+    if (lines.length > 0) setLineItems(lines);
+    setActiveTab("raise");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const handleCancelEditPr = () => {
+    setEditingPrId(null);
+    setEditingPrNumber(null);
+  };
+
+  useEffect(() => {
+    loadMyPrs(userId);
+  }, [userId, createdResult]);
+
+  const handleTrackProgress = async (pr: any) => {
+    setTrackData({ pr });
+    setTrackOpen(true);
+    setTrackLoading(true);
+    try {
+      const res = await (getPrLifecycle as any)({ data: { pr_id: pr.id } });
+      if (res?.ok) {
+        setTrackData({ pr: res.pr, linked: res.linked });
+      }
+    } finally {
+      setTrackLoading(false);
+    }
+  };
 
   // Load initial data (departments, matrix rules)
   useEffect(() => {
@@ -368,43 +451,49 @@ export default function RaiseRequisition() {
     const validItems = lineItems.filter((i) => i.description.trim().length > 0);
     try {
       setIsSubmitting(true);
-      const res = await createPr({
-        data: {
-          department_id: departmentId,
-          category: normalizeCategory(category),
-          scope,
-          budget_justification: isBudgetOverdraft ? budgetJustification.trim() || null : null,
-          reappropriation_ref: isBudgetOverdraft ? reappropriationRef.trim() || null : null,
-          estimated_value: totalEstimatedValue,
-          is_recurring: isRecurring,
-          recurring_frequency: isRecurring ? recurringFrequency : null,
-          is_emergency: isEmergency,
-          justification: justification.trim(),
-          market_survey_notes: marketSurveyNotes.trim() || null,
-          line_items: validItems.map((i) => ({
-            description: i.description,
-            unit: i.unit,
-            qty_required: Number(i.qty_required),
-            qty_in_stock: Number(i.qty_in_stock),
-            est_unit_price: Number(i.est_unit_price),
-            item_group: i.item_group,
-          })),
-        },
-      });
+      const payload = {
+        department_id: departmentId,
+        category: normalizeCategory(category),
+        scope,
+        budget_justification: isBudgetOverdraft ? budgetJustification.trim() || null : null,
+        reappropriation_ref: isBudgetOverdraft ? reappropriationRef.trim() || null : null,
+        estimated_value: totalEstimatedValue,
+        is_recurring: isRecurring,
+        recurring_frequency: isRecurring ? recurringFrequency : null,
+        is_emergency: isEmergency,
+        justification: justification.trim(),
+        market_survey_notes: marketSurveyNotes.trim() || null,
+        line_items: validItems.map((i) => ({
+          description: i.description,
+          unit: i.unit,
+          qty_required: Number(i.qty_required),
+          qty_in_stock: Number(i.qty_in_stock),
+          est_unit_price: Number(i.est_unit_price),
+          item_group: i.item_group,
+        })),
+      };
+
+      const res = editingPrId
+        ? await resubmitPr({ data: { pr_id: editingPrId, ...payload } })
+        : await createPr({ data: payload });
 
       if (!res.ok) {
         toast({
-          title: "Failed to create requisition",
+          title: editingPrId ? "Failed to resubmit requisition" : "Failed to create requisition",
           description: (res as any).error || "Server error",
           variant: "destructive",
         });
         return;
       }
 
+      const wasEdit = Boolean(editingPrId);
+      setEditingPrId(null);
+      setEditingPrNumber(null);
       setCreatedResult(res);
+      loadMyPrs(userId);
 
       toast({
-        title: "Requisition Raised Successfully!",
+        title: wasEdit ? "Requisition Resubmitted!" : "Requisition Raised Successfully!",
         description: `PR Number: ${res.pr.pr_number} routed to ${res.routing.role.toUpperCase()}`,
       });
     } catch (err: any) {
@@ -506,9 +595,45 @@ export default function RaiseRequisition() {
           </Card>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as "raise" | "raised")}
+          className="space-y-6"
+        >
+          <TabsList className="grid w-full max-w-md grid-cols-2">
+            <TabsTrigger value="raise" className="font-semibold">
+              {editingPrId ? `Edit PR (${editingPrNumber})` : "Raise PR"}
+            </TabsTrigger>
+            <TabsTrigger value="raised" className="font-semibold">
+              Raised PRs ({myPrs.length})
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="raise" className="mt-0 space-y-6">
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 xl:gap-8">
           {/* Main Requisition Form */}
-          <div className="lg:col-span-2 space-y-6">
+          <div className="xl:col-span-2 space-y-6">
+            {editingPrId && (
+              <div className="p-4 rounded-xl border border-amber-300 bg-amber-50/80 dark:bg-amber-950/30 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-amber-950 dark:text-amber-200 space-y-0.5">
+                  <div className="font-bold text-sm">
+                    Editing Returned Requisition: {editingPrNumber}
+                  </div>
+                  <p>
+                    Update the items, pricing, or justification below and submit to send the same PR back into approval.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCancelEditPr}
+                  className="shrink-0"
+                >
+                  Cancel Edit
+                </Button>
+              </div>
+            )}
             <form noValidate onSubmit={handleSubmit} className="space-y-6">
               {/* Section 1: Classification & Scope */}
               <Card className="shadow-sm border-slate-200 dark:border-slate-800">
@@ -1022,12 +1147,12 @@ export default function RaiseRequisition() {
               </CardHeader>
               <CardContent className="space-y-4 pt-4 text-sm">
                 {/* Total Value */}
-                <div className="p-3 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <div className="p-3 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400">
-                    <IndianRupee className="w-4 h-4 text-slate-500" />
+                    <IndianRupee className="w-4 h-4 text-slate-500 shrink-0" />
                     <span className="font-medium text-xs">Requisition Value:</span>
                   </div>
-                  <span className="text-lg font-black text-slate-900 dark:text-slate-100">
+                  <span className="text-base sm:text-lg font-black text-slate-900 dark:text-slate-100 shrink-0">
                     ₹{totalEstimatedValue.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
                   </span>
                 </div>
@@ -1036,9 +1161,9 @@ export default function RaiseRequisition() {
                 {!(loadingRules || matrixRules.length === 0) && (
                   <>
                     <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                          <Wallet className="w-3.5 h-3.5 text-indigo-500" />
+                          <Wallet className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                           Up-to-Date Spend ({liveRouting.appliedScope === "department" ? "Departmental" : "Institutional"})
                         </span>
                         <Badge
@@ -1079,7 +1204,7 @@ export default function RaiseRequisition() {
                       <span className="text-xs uppercase text-indigo-100 font-semibold tracking-wider">
                         Target Approval Authority
                       </span>
-                      <div className="text-2xl font-black tracking-tight">
+                      <div className="text-xl sm:text-2xl font-black tracking-tight break-words">
                         {liveRouting.role === "hod"
                           ? `${departments.find((d) => d.id === departmentId)?.name || "Department"} HOD`
                           : formatRoleTitle(liveRouting.role)}
@@ -1099,13 +1224,13 @@ export default function RaiseRequisition() {
                     </div>
 
                     {/* Quotations & Procurement Method */}
-                    <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-600 dark:text-slate-400 font-medium">
+                    <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                        <span className="text-slate-600 dark:text-slate-400 font-medium shrink-0">
                           Procurement Method:
                         </span>
                         <strong
-                          className="text-slate-900 dark:text-slate-100 text-right max-w-[200px] truncate"
+                          className="text-slate-900 dark:text-slate-100 sm:text-right font-semibold break-words"
                           title={
                             normalizeCategory(category) === "routine_consumable"
                               ? "Rate Contract with Vendors approved by EVP/Trustees (Min 3 quotes, 6 mo validity)"
@@ -1121,23 +1246,23 @@ export default function RaiseRequisition() {
                               : "Comparative Quotations (Min 3)"}
                         </strong>
                       </div>
-                      <div className="flex justify-between items-center">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="text-slate-600 dark:text-slate-400 font-medium">
                           Min. Quotations:
                         </span>
-                        <strong className="text-slate-900 dark:text-slate-100 font-bold">
+                        <strong className="text-slate-900 dark:text-slate-100 font-bold shrink-0">
                           {liveRouting.minQuotations > 0
                             ? `${liveRouting.minQuotations} Quotes`
                             : "0 (Direct Purchase)"}
                         </strong>
                       </div>
-                      <div className="flex justify-between items-center">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="text-slate-600 dark:text-slate-400 font-medium">
                           Rate Contract Required:
                         </span>
                         <Badge
                           variant={liveRouting.requiresRateContract ? "default" : "outline"}
-                          className="text-[10px] h-5"
+                          className="text-[10px] h-5 shrink-0 px-2 font-semibold"
                         >
                           {liveRouting.requiresRateContract ? "Yes (6 Mo Validity)" : "No"}
                         </Badge>
@@ -1173,6 +1298,101 @@ export default function RaiseRequisition() {
             </Card>
           </div>
         </div>
+          </TabsContent>
+
+          <TabsContent value="raised" className="mt-0">
+            <Card className="shadow-sm border-slate-200 dark:border-slate-800">
+              <CardHeader>
+                <CardTitle className="text-lg">My Submitted Requisitions &amp; Progress</CardTitle>
+                <CardDescription>
+                  Live approval status for requisitions you raised. Click Track Progress for the full end-to-end lifecycle.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {myPrs.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500">
+                    You have not raised any Purchase Requisitions yet.
+                  </div>
+                ) : (
+                  myPrs.map((pr) => {
+                    const returnedApproval = (pr.pr_approvals || [])
+                      .filter((a: any) => a.decision === "returned")
+                      .sort(
+                        (a: any, b: any) =>
+                          new Date(b.decided_at || 0).getTime() - new Date(a.decided_at || 0).getTime(),
+                      )[0];
+                    const isReturned =
+                      pr.status === "draft" &&
+                      (Boolean(returnedApproval) ||
+                        String(pr.routing_reason || "").startsWith("Returned for Revision:"));
+                    const revisionNote =
+                      returnedApproval?.remarks ||
+                      (String(pr.routing_reason || "").startsWith("Returned for Revision:")
+                        ? String(pr.routing_reason).replace(/^Returned for Revision:\s*/i, "")
+                        : null);
+
+                    return (
+                      <div
+                        key={pr.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 bg-white dark:bg-slate-950"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold text-sm">{pr.pr_number}</span>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  isReturned
+                                    ? "text-xs border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                                    : "text-xs"
+                                }
+                              >
+                                {isReturned ? "Returned for Revision" : pr.status}
+                              </Badge>
+                              <span className="text-xs text-slate-500">
+                                ₹{Number(pr.estimated_value || 0).toLocaleString("en-IN")}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                              {pr.scope || pr.category} • {pr.created_at?.slice(0, 10)}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                            {(isReturned || pr.status === "draft") && (
+                              <Button
+                                size="sm"
+                                onClick={() => handleStartEditPr(pr)}
+                                className="text-xs h-8 bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full"
+                              >
+                                Edit &amp; Resubmit
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleTrackProgress(pr)}
+                              className="text-xs h-8"
+                            >
+                              Track Full Progress
+                            </Button>
+                          </div>
+                        </div>
+                        {isReturned && revisionNote && (
+                          <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                            <span className="font-semibold">Approver Revision Note: </span>
+                            {revisionNote}
+                          </div>
+                        )}
+                        <ProcurementTimeline steps={buildPrLifecycleSteps(pr).slice(0, 3)} compact />
+                      </div>
+                    );
+                  })
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
 
         {/* Full Authority Matrix Modal (Exact Representation of Image 0) */}
         <Dialog open={matrixModalOpen} onOpenChange={setMatrixModalOpen}>
@@ -1446,7 +1666,11 @@ export default function RaiseRequisition() {
         <AlertDialog open={confirmPrOpen} onOpenChange={setConfirmPrOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Confirm Purchase Requisition Submission</AlertDialogTitle>
+              <AlertDialogTitle>
+                {editingPrId
+                  ? `Confirm Resubmission of ${editingPrNumber}`
+                  : "Confirm Purchase Requisition Submission"}
+              </AlertDialogTitle>
               <AlertDialogDescription asChild>
                 <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300 pt-2">
                   <p>Are you sure you want to submit this Purchase Requisition? It will be automatically routed according to the Institutional Authority Matrix.</p>
@@ -1477,11 +1701,36 @@ export default function RaiseRequisition() {
                 onClick={executeSubmitPr}
                 className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold"
               >
-                Confirm & Submit PR
+                Confirm &amp; {editingPrId ? "Resubmit PR" : "Submit PR"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        {/* Full 7-Stage Progress Modal */}
+        <Dialog open={trackOpen} onOpenChange={setTrackOpen}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                Requisition Progress — {trackData?.pr?.pr_number || ""}
+              </DialogTitle>
+              <DialogDescription>
+                End-to-end procurement lifecycle from PR submission to payment settlement.
+              </DialogDescription>
+            </DialogHeader>
+            {trackLoading ? (
+              <div className="py-8 text-center text-sm text-slate-500">
+                Loading full lifecycle...
+              </div>
+            ) : trackData ? (
+              <div className="py-2">
+                <ProcurementTimeline
+                  steps={buildPrLifecycleSteps(trackData.pr, trackData.linked)}
+                />
+              </div>
+            ) : null}
+          </DialogContent>
+        </Dialog>
       </div>
     </Layout>
   );

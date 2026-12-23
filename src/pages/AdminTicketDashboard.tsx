@@ -1,4 +1,5 @@
 import { PageSkeleton } from "@/components/ui/page-skeleton";
+import { computeTicketSLA } from "@/lib/ticketUtils";
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { supabase } from "../integrations/supabase/client";
@@ -30,7 +31,21 @@ import {
   SearchIcon,
   FileTextIcon,
   DownloadIcon,
+  UserPlus,
+  History,
+  ExternalLink,
+  CheckCircle2,
+  Clock,
 } from "lucide-react";
+import {
+  adminCloseOrUpdateTicket,
+  assignTicket,
+  getTicketTimeline,
+  listAdminTickets,
+  listServiceUsers,
+} from "@/lib/tickets/tickets.functions";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { triggerApprovalRefresh } from "@/hooks/useApprovalNotifications";
 import Layout from "@/components/Layout";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
@@ -54,6 +69,7 @@ interface Ticket {
   priority: "low" | "medium" | "high" | string;
   // added service-approved/service-rejected
   status: string;
+  assigned_to?: string | null;
   created_at: string;
   updated_at: string;
   created_by: string | null;
@@ -78,6 +94,18 @@ interface TicketUpdate {
   updated_by: string | null;
 }
 
+// Statuses only the Principal acts on (awaiting decision / rejected for good).
+const LOCKED_STATUSES = ["pending_principal", "procure-rejected", "service-rejected"];
+
+const BOARD_COLUMNS: { label: string; statuses: string[] }[] = [
+  { label: "New Tickets", statuses: ["pending"] },
+  { label: "In-Progress Tickets", statuses: ["in-progress", "procure-in-progress"] },
+  { label: "Awaiting Customer Response", statuses: ["waiting-for-user"] },
+  { label: "Approval Pending Tickets", statuses: ["pending_principal"] },
+  { label: "Approved (to action)", statuses: ["procure-approved", "service-approved"] },
+  { label: "Completed Tickets", statuses: ["resolved", "completed", "procure-completed"] },
+];
+
 const AdminTicketDashboard = () => {
   let authCtx: any = null;
   try {
@@ -88,7 +116,9 @@ const AdminTicketDashboard = () => {
 
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isAdmin, setIsAdmin] = useState(() => Boolean(authCtx?.hasRole?.("admin")));
+  const [isAdmin, setIsAdmin] = useState(() =>
+    Boolean(authCtx?.canViewAdmin || authCtx?.hasRole?.("procurement_officer")),
+  );
   const [isPrinciple, setIsPrinciple] = useState(() =>
     Boolean(authCtx?.hasRole?.("principal") || authCtx?.hasRole?.("principle")),
   );
@@ -96,10 +126,11 @@ const AdminTicketDashboard = () => {
   // Sync instantaneously whenever auth roles are ready
   useEffect(() => {
     if (authCtx?.roles && authCtx.roles.length > 0) {
-      setIsAdmin(authCtx.hasRole("admin"));
+      setIsAdmin(Boolean(authCtx.canViewAdmin || authCtx.hasRole("procurement_officer")));
       setIsPrinciple(authCtx.hasRole("principal") || authCtx.hasRole("principle"));
     }
   }, [authCtx?.roles]);
+  const isReadOnly = Boolean(authCtx?.isReadOnly);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [viewTicket, setViewTicket] = useState<Ticket | null>(null);
@@ -108,7 +139,7 @@ const AdminTicketDashboard = () => {
     admin_notes: "",
   });
   const [filters, setFilters] = useState({
-    status: "all",
+    status: "open",
     priority: "all",
     department: "",
     search: "",
@@ -117,13 +148,88 @@ const AdminTicketDashboard = () => {
   const [reportDateRange, setReportDateRange] = useState<number>(1);
   // reportDateRange represents number of months for the report window
   const [showReports, setShowReports] = useState(false);
-  const [showEmailDialog, setShowEmailDialog] = useState(false);
-  const [emailForm, setEmailForm] = useState({
-    to: "",
-    subject: "Ticket Report",
-    body: "Please find the attached ticket report.",
-  });
   const [showFiltersLocal, setShowFiltersLocal] = useState(true);
+  const [serviceUsers, setServiceUsers] = useState<
+    {
+      id: string;
+      full_name: string;
+      email: string;
+      department_id: string | null;
+      department_name: string;
+      open_tickets: number;
+    }[]
+  >([]);
+  const [assignTarget, setAssignTarget] = useState<Ticket | null>(null);
+  const [assignDeptFilter, setAssignDeptFilter] = useState<string>("all");
+  const [assignUserId, setAssignUserId] = useState("");
+  const [assignNotes, setAssignNotes] = useState("");
+  const [confirmAssignOpen, setConfirmAssignOpen] = useState(false);
+  const [assigning, setAssigning] = useState(false);
+  const [timelineTicket, setTimelineTicket] = useState<any | null>(null);
+  const [timelineItems, setTimelineItems] = useState<any[]>([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+
+  useEffect(() => {
+    (listServiceUsers as any)()
+      .then((res: any) => {
+        if (res?.ok) setServiceUsers(res.users || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openAssignDialog = (ticket: Ticket) => {
+    setAssignTarget(ticket);
+    const existingAssignee = serviceUsers.find((u) => u.id === ticket.assigned_to);
+    setAssignDeptFilter(existingAssignee?.department_name || "all");
+    setAssignUserId(ticket.assigned_to || "");
+    setAssignNotes("");
+  };
+
+  const handleConfirmAssign = async () => {
+    if (!assignTarget || !assignUserId) return;
+    setConfirmAssignOpen(false);
+    setAssigning(true);
+    try {
+      const res = await (assignTicket as any)({
+        data: {
+          ticket_id: assignTarget.id,
+          assigned_to: assignUserId,
+          notes: assignNotes.trim() || null,
+        },
+      });
+      if (!res?.ok) {
+        toast({
+          variant: "destructive",
+          title: "Assignment failed",
+          description: res?.error || "Unable to assign ticket.",
+        });
+        return;
+      }
+      toast({
+        title: "Ticket Assigned",
+        description: `${assignTarget.ticket_number} assigned to ${res.assigneeLabel}.`,
+      });
+      setAssignTarget(null);
+      triggerApprovalRefresh();
+      await fetchAllTickets();
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  const openTimelineDialog = async (ticket: Ticket) => {
+    setTimelineTicket(ticket);
+    setTimelineLoading(true);
+    try {
+      const res = await (getTicketTimeline as any)({ data: { ticket_id: ticket.id } });
+      if (res?.ok) {
+        setTimelineItems(res.timeline || []);
+        setTimelineTicket(res.ticket || ticket);
+      }
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
 
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -141,24 +247,12 @@ const AdminTicketDashboard = () => {
 
   const fetchStats = useCallback(async () => {
     try {
-      const { data: allTickets, error } = await supabase.from("tickets").select("status");
-
-      if (error) throw error;
-
-      const total = allTickets?.length || 0;
-      const pending = allTickets?.filter((t) => t.status === "pending").length || 0;
-      const inProgress = allTickets?.filter((t) => t.status === "in-progress").length || 0;
-      const waitingForUser = allTickets?.filter((t) => t.status === "waiting-for-user").length || 0;
-      const resolved =
-        allTickets?.filter((t) => t.status === "resolved" || t.status === "completed").length || 0;
-
-      setStats({
-        total,
-        pending,
-        inProgress,
-        waitingForUser,
-        resolved,
+      const res = await (listAdminTickets as any)({
+        data: { status: "all", page: 1, pageSize: 1 },
       });
+      if (res?.ok && res.stats) {
+        setStats(res.stats);
+      }
     } catch (error) {
       console.error("Error fetching stats:", error);
     }
@@ -241,54 +335,25 @@ const AdminTicketDashboard = () => {
       // Role checking is already done in checkUserRoles function
       // If user reaches here, they have either admin or principle role
 
-      let query = supabase
-        .from("tickets")
-        .select("*", { count: "exact" })
-        .order("created_at", { ascending: false });
+      const res = await (listAdminTickets as any)({
+        data: {
+          status: filters.status,
+          priority: filters.priority,
+          department: filters.department,
+          search: filters.search,
+          category: filters.category,
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+        },
+      });
 
-      // Status filtering:
-      // "all" -> shows all tickets
-      // "open" -> shows active/open tickets only
-      // otherwise -> exact status match
-      if (filters.status === "open") {
-        query = query
-          .neq("status", "pending_principal")
-          .neq("status", "procure-rejected")
-          .neq("status", "service-rejected")
-          .neq("status", "resolved")
-          .neq("status", "completed")
-          .neq("status", "procure-completed");
-      } else if (filters.status !== "all") {
-        query = query.eq("status", filters.status);
-      }
-      if (filters.priority !== "all") {
-        query = query.eq("priority", filters.priority);
-      }
-      if (filters.department && String(filters.department).trim() !== "") {
-        query = query.ilike("department", `%${String(filters.department).trim()}%`);
-      }
-      const searchTerm = String(filters.search || "").trim();
-      if (searchTerm !== "") {
-        const esc = searchTerm.replace(/%/g, "\\%").replace(/,/g, "");
-        query = query.or(
-          `ticket_number.ilike.%${esc}%,name.ilike.%${esc}%,email.ilike.%${esc}%,issue_description.ilike.%${esc}%`,
-        );
-      }
-      if (filters.category !== "all") {
-        query = query.eq("issue_category", filters.category);
-      }
-
-      // Apply pagination
-      query = createPaginatedQuery(query, pagination.page, pagination.pageSize);
-
-      const { data, error, count } = await query;
-
-      if (error) throw error;
+      if (!res?.ok) throw new Error(res?.error || "Failed to load tickets.");
 
       // compute SLA fields for each ticket before setting state
-      const withSLA = (data || []).map((t: Ticket) => computeSLAForTicket(t));
+      const withSLA = (res.tickets || []).map((t: Ticket) => computeTicketSLA(t));
       setTickets(withSLA);
-      setTotal(count || 0);
+      setTotal(res.count || 0);
+      if (res.stats) setStats(res.stats);
     } catch (error) {
       console.error("Error fetching tickets:", error);
       const errorMessage =
@@ -449,240 +514,6 @@ const AdminTicketDashboard = () => {
     }
   };
 
-  // Create PDF and return base64 string (used for emailing)
-  const createReportPdfBase64 = async () => {
-    // replicate PDF creation logic but return base64
-    const endDate = new Date();
-    const startDate = new Date();
-    const months = Number(reportDateRange) || 1;
-    startDate.setMonth(startDate.getMonth() - months);
-
-    const { data: ticketsData } = await supabase
-      .from("tickets")
-      .select("*")
-      .gte("created_at", startDate.toISOString())
-      .lte("created_at", endDate.toISOString())
-      .order("created_at", { ascending: false });
-
-    const ticketsList = (ticketsData || []).map((t: Ticket) => computeSLAForTicket(t));
-
-    const totalTickets = ticketsList.length;
-    const resolvedTickets = ticketsList.filter(
-      (t: any) => t.status === "resolved" || t.status === "completed",
-    );
-    const avgResolutionTime =
-      resolvedTickets.length > 0
-        ? resolvedTickets.reduce((acc: number, ticket: any) => {
-            const created = new Date(ticket.created_at);
-            const resolved = new Date(ticket.updated_at);
-            return acc + (resolved.getTime() - created.getTime());
-          }, 0) /
-          resolvedTickets.length /
-          (1000 * 60 * 60)
-        : 0;
-
-    const statusBreakdown = ticketsList.reduce(
-      (acc: any, ticket: any) => {
-        acc[ticket.status] = (acc[ticket.status] || 0) + 1;
-        return acc;
-      },
-      {} as Record<string, number>,
-    );
-
-    const categoryBreakdown = ticketsList.reduce(
-      (acc: any, ticket: any) => {
-        acc[ticket.issue_category] = (acc[ticket.issue_category] || 0) + 1;
-        return acc;
-      },
-      {} as Record<string, number>,
-    );
-
-    const doc = new jsPDF();
-    doc.setFontSize(20);
-    doc.text("Ticket Resolution Report", 20, 30);
-    doc.setFontSize(12);
-    doc.text(
-      `Report Period: ${format(startDate, "MMM dd, yyyy")} - ${format(endDate, "MMM dd, yyyy")}`,
-      20,
-      45,
-    );
-    doc.text(`Generated on: ${format(new Date(), "yyyy-MM-dd HH:mm")}`, 20, 55);
-    doc.setFontSize(14);
-    doc.text("Summary Metrics", 20, 75);
-    doc.setFontSize(10);
-    doc.text(`Total Tickets: ${totalTickets}`, 20, 85);
-    doc.text(`Resolved Tickets: ${resolvedTickets.length}`, 20, 95);
-    doc.text(
-      `Resolution Rate: ${totalTickets > 0 ? ((resolvedTickets.length / totalTickets) * 100).toFixed(1) : 0}%`,
-      20,
-      105,
-    );
-    doc.text(`Average Resolution Time: ${avgResolutionTime.toFixed(1)} hours`, 20, 115);
-    doc.setFontSize(14);
-    doc.text("Status Breakdown", 20, 135);
-    let yPos = 145;
-    doc.setFontSize(10);
-    Object.entries(statusBreakdown).forEach(([status, count]) => {
-      doc.text(
-        `${status.charAt(0).toUpperCase() + status.slice(1)}: ${count} (${(((count as number) / Math.max(1, totalTickets)) * 100).toFixed(1)}%)`,
-        20,
-        yPos,
-      );
-      yPos += 10;
-    });
-    if (yPos > 250) {
-      doc.addPage();
-      yPos = 30;
-    }
-    doc.setFontSize(14);
-    doc.text("Category Breakdown", 20, yPos + 10);
-    yPos += 20;
-    doc.setFontSize(10);
-    Object.entries(categoryBreakdown).forEach(([category, count]) => {
-      doc.text(`${category}: ${count}`, 20, yPos);
-      yPos += 10;
-    });
-
-    // return base64 string
-    const arrayBuffer = doc.output("arraybuffer") as ArrayBuffer;
-    const bytes = new Uint8Array(arrayBuffer);
-    let binary = "";
-    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-    try {
-      return btoa(binary);
-    } catch (e) {
-      // Fallback for environments where btoa may not accept large strings
-      console.warn("btoa failed, returning empty string", e);
-      return "";
-    }
-  };
-
-  // Create CSV and return base64 string
-  const createReportCsvBase64 = async () => {
-    const endDate = new Date();
-    const startDate = new Date();
-    const months = Number(reportDateRange) || 1;
-    startDate.setMonth(startDate.getMonth() - months);
-
-    const { data: ticketsData } = await supabase
-      .from("tickets")
-      .select("*")
-      .gte("created_at", startDate.toISOString())
-      .lte("created_at", endDate.toISOString())
-      .order("created_at", { ascending: false });
-
-    const rows = (ticketsData || []).map((t: any) => ({
-      ticket_number: t.ticket_number,
-      name: t.name,
-      email: t.email,
-      department: t.department || "",
-      issue_category: t.issue_category,
-      priority: t.priority,
-      status: t.status,
-      created_at: t.created_at,
-    }));
-
-    const headers = [
-      "ticket_number",
-      "name",
-      "email",
-      "department",
-      "issue_category",
-      "priority",
-      "status",
-      "created_at",
-    ];
-    const csvLines = [headers.join(",")];
-    for (const r of rows) {
-      const line = headers
-        .map((h) => `"${String((r as any)[h] ?? "").replace(/"/g, '""')}"`)
-        .join(",");
-      csvLines.push(line);
-    }
-    const csv = csvLines.join("\n");
-
-    // base64 encode safely for UTF-8
-    let base64 = "";
-    try {
-      if (typeof window !== "undefined" && window.btoa) {
-        base64 = window.btoa(unescape(encodeURIComponent(csv)));
-      } else if (typeof Buffer !== "undefined") {
-        base64 = Buffer.from(csv).toString("base64");
-      } else {
-        base64 = btoa(csv);
-      }
-    } catch (e) {
-      console.warn("CSV base64 encode failed, falling back to simple btoa", e);
-      base64 = btoa(csv);
-    }
-
-    return base64;
-  };
-
-  const sendReportByEmail = async (to: string, subject: string, body: string) => {
-    try {
-      if (!to || !/^[\w-.]+@([\w-]+\.)+[\w-]{2,}$/.test(to)) {
-        toast({
-          title: "Validation",
-          description: "Please provide a valid recipient email",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      toast({ title: "Sending", description: `Sending report to ${to}...` });
-
-      // Generate CSV and send as attachment (edge function expects base64 in pdfBase64 field)
-      const csvBase64 = await createReportCsvBase64();
-      if (!csvBase64) throw new Error("Failed to generate CSV attachment");
-
-      const payload = {
-        to,
-        subject,
-        body,
-        filename: `ticket-report-${format(new Date(), "yyyy-MM-dd")}.csv`,
-        pdfBase64: csvBase64,
-      };
-
-      // Try using Supabase Functions client first
-      const invokeRes = await supabase.functions.invoke("send-ticket-report-email", {
-        body: payload,
-      });
-      if (invokeRes.error) {
-        console.warn("supabase.functions.invoke returned error", invokeRes.error);
-        // Attempt a fetch fallback but capture server response for debugging
-        const fbUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-ticket-report-email`;
-        const apiKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-        const fetchRes = await fetch(fbUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            apikey: String(apiKey),
-            Authorization: `Bearer ${String(apiKey)}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        const text = await fetchRes.text().catch(() => "no body");
-        if (!fetchRes.ok) {
-          throw new Error(
-            `Edge function fetch failed: ${fetchRes.status} ${fetchRes.statusText} - ${text}`,
-          );
-        }
-      }
-
-      toast({ title: "Success", description: `Email sent to ${to}` });
-      setShowEmailDialog(false);
-    } catch (err) {
-      console.error("Error sending report email", err);
-      const message = err instanceof Error ? err.message : String(err);
-      toast({
-        title: "Error",
-        description: `Failed to send email: ${message}`,
-        variant: "destructive",
-      });
-    }
-  };
-
   const exportCSV = () => {
     try {
       if (!tickets || tickets.length === 0) {
@@ -734,7 +565,7 @@ const AdminTicketDashboard = () => {
   const checkUserRoles = async () => {
     // Fast path: if roles are already in AuthContext (0ms), use them directly
     if (authCtx?.roles && authCtx.roles.length > 0) {
-      const adminOk = authCtx.hasRole("admin");
+      const adminOk = Boolean(authCtx.canViewAdmin || authCtx.hasRole("procurement_officer"));
       const principalOk = authCtx.hasRole("principal") || authCtx.hasRole("principle");
       setIsAdmin(adminOk);
       setIsPrinciple(principalOk);
@@ -767,7 +598,9 @@ const AdminTicketDashboard = () => {
       }
 
       const roles = (roleRows || []).map((r: any) => r.role);
-      const adminOk = roles.includes("admin");
+      const adminOk = roles.some((r: string) =>
+        ["admin", "auditor", "corporate_office"].includes(r),
+      );
       const principalOk = roles.includes("principal") || roles.includes("principle");
 
       setIsAdmin(adminOk);
@@ -849,90 +682,17 @@ const AdminTicketDashboard = () => {
     }
   };
 
-  const SLA_RULES: Record<string, { respondHours: number; resolveHours: number }> = {
-    high: { respondHours: 1, resolveHours: 8 },
-    medium: { respondHours: 4, resolveHours: 48 },
-    low: { respondHours: 24, resolveHours: 168 },
-  };
-
-  const fmtDuration = (msDiff: number) => {
-    const abs = Math.abs(msDiff);
-    const days = Math.floor(abs / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((abs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    if (days > 0) return `${days}d ${hours}h`;
-    if (hours > 0) return `${hours}h`;
-    const mins = Math.floor((abs % (1000 * 60 * 60)) / (1000 * 60));
-    if (mins > 0) return `${mins}m`;
-    return "0m";
-  };
-
-  const computeSLAForTicket = (ticket: Ticket) => {
-    try {
-      const now = new Date();
-
-      // If server-side fields exist (from migration), prefer them
-      if ((ticket as any).respond_by || (ticket as any).resolve_by) {
-        const respondBy = (ticket as any).respond_by
-          ? new Date((ticket as any).respond_by)
-          : undefined;
-        const resolveBy = (ticket as any).resolve_by
-          ? new Date((ticket as any).resolve_by)
-          : undefined;
-
-        ticket.sla = {
-          respondByISO: respondBy ? respondBy.toISOString() : undefined,
-          respondByDisplay: respondBy ? format(respondBy, "PP p") : undefined,
-          respondDaysOver:
-            (ticket as any).respond_days_over ??
-            (respondBy && now > respondBy
-              ? Math.floor((now.getTime() - respondBy.getTime()) / (1000 * 60 * 60 * 24))
-              : 0),
-          resolveByISO: resolveBy ? resolveBy.toISOString() : undefined,
-          resolveByDisplay: resolveBy ? format(resolveBy, "PP p") : undefined,
-          resolveDaysOver:
-            (ticket as any).resolve_days_over ??
-            (resolveBy && now > resolveBy
-              ? Math.floor((now.getTime() - resolveBy.getTime()) / (1000 * 60 * 60 * 24))
-              : 0),
-        };
-        return ticket;
-      }
-
-      // Fallback: compute from created_at and priority (client-side)
-      const rule = SLA_RULES[ticket.priority] || SLA_RULES["low"];
-      const created = new Date(ticket.created_at);
-      if (isNaN(created.getTime())) return ticket;
-
-      const respondBy = new Date(created.getTime() + rule.respondHours * 60 * 60 * 1000);
-      const resolveBy = new Date(created.getTime() + rule.resolveHours * 60 * 60 * 1000);
-      const respondDiff = now.getTime() - respondBy.getTime(); // positive = overdue
-      const resolveDiff = now.getTime() - resolveBy.getTime();
-
-      ticket.sla = {
-        respondByISO: respondBy.toISOString(),
-        respondByDisplay: format(respondBy, "PP p"),
-        respondDaysOver: respondDiff > 0 ? Math.floor(respondDiff / (1000 * 60 * 60 * 24)) : 0,
-        resolveByISO: resolveBy.toISOString(),
-        resolveByDisplay: format(resolveBy, "PP p"),
-        resolveDaysOver: resolveDiff > 0 ? Math.floor(resolveDiff / (1000 * 60 * 60 * 24)) : 0,
-      };
-    } catch (err) {
-      console.warn("computeSLAForTicket failed", err);
-    }
-    return ticket;
-  };
-
-  // SLA color coding: use simple priority-based mapping (no server-side SLA status)
+  // SLA color coding: soft light colors matching low/medium/high priority badges
   const getSLAColor = (ticket: Ticket) => {
     switch (ticket.priority) {
       case "high":
-        return "bg-red-600 text-white";
+        return "bg-rose-100 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-200/80";
       case "medium":
-        return "bg-yellow-400 text-black";
+        return "bg-amber-100 text-amber-900 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-200/80";
       case "low":
-        return "bg-green-600 text-white";
+        return "bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-200/80";
       default:
-        return "bg-gray-200 text-gray-800";
+        return "bg-slate-100 text-slate-800 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 hover:bg-slate-200/80";
     }
   };
 
@@ -949,32 +709,14 @@ const AdminTicketDashboard = () => {
     }
 
     try {
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
-      if (userError || !user) throw new Error("Not authenticated");
-
-      // Insert the update record
-      const { error: updateError } = await supabase.from("ticket_updates").insert([
-        {
+      const res = await (adminCloseOrUpdateTicket as any)({
+        data: {
           ticket_id: selectedTicket.id,
-          status_from: selectedTicket.status,
-          status_to: updateForm.status_to,
-          admin_notes: updateForm.admin_notes,
-          updated_by: user.id,
+          status: updateForm.status_to,
+          notes: updateForm.admin_notes,
         },
-      ]);
-
-      if (updateError) throw updateError;
-
-      // Update the ticket status
-      const { error: ticketError } = await supabase
-        .from("tickets")
-        .update({ status: updateForm.status_to })
-        .eq("id", selectedTicket.id);
-
-      if (ticketError) throw ticketError;
+      });
+      if (!res?.ok) throw new Error(res?.error || "Failed to update ticket.");
 
       toast({
         title: "Ticket Updated",
@@ -982,6 +724,7 @@ const AdminTicketDashboard = () => {
       });
 
       // Refresh the tickets list
+      triggerApprovalRefresh();
       await fetchAllTickets();
 
       // Close dialog and reset form
@@ -1001,6 +744,17 @@ const AdminTicketDashboard = () => {
   };
 
   const openUpdateDialog = (ticket: Ticket) => {
+    if (isReadOnly) return setViewTicket(ticket);
+    if (LOCKED_STATUSES.includes(ticket.status)) {
+      toast({
+        title: "Not editable",
+        description:
+          ticket.status === "pending_principal"
+            ? "This request is awaiting the Principal's decision."
+            : "The Principal rejected this request.",
+      });
+      return;
+    }
     setSelectedTicket(ticket);
     setUpdateForm({
       status_to: ticket.status,
@@ -1036,14 +790,19 @@ const AdminTicketDashboard = () => {
                   Show Filters
                 </label>
                 <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
-                  <Button size="sm" onClick={() => exportCSV()} className="bg-[#0B1437] hover:bg-[#111f54] text-white font-semibold rounded-full shadow-xs text-xs sm:text-sm px-3.5 py-1.5">
+                  <Button
+                    size="sm"
+                    onClick={() => exportCSV()}
+                    className="bg-[#0B1437] hover:bg-[#111f54] text-white font-semibold rounded-full shadow-xs text-xs sm:text-sm px-3.5 py-1.5"
+                  >
                     Export to CSV
                   </Button>
-                  <Button size="sm" onClick={generateReport} className="bg-[#0B1437] hover:bg-[#111f54] text-white font-semibold rounded-full shadow-xs text-xs sm:text-sm px-3.5 py-1.5">
+                  <Button
+                    size="sm"
+                    onClick={generateReport}
+                    className="bg-[#0B1437] hover:bg-[#111f54] text-white font-semibold rounded-full shadow-xs text-xs sm:text-sm px-3.5 py-1.5"
+                  >
                     Export to PDF
-                  </Button>
-                  <Button size="sm" onClick={() => setShowEmailDialog(true)} className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full font-semibold shadow-xs text-xs sm:text-sm px-3.5 py-1.5">
-                    E-mail PDF
                   </Button>
                 </div>
               </div>
@@ -1125,234 +884,212 @@ const AdminTicketDashboard = () => {
                     <th className="px-3 py-2 text-left">SLA Resolve By</th>
                     <th className="px-3 py-2 text-left">SLA Resolve Days Over</th>
                     <th className="px-3 py-2 text-left">Subject</th>
+                    <th className="px-3 py-2 text-left">Assigned To</th>
                     <th className="px-3 py-2 text-left">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {tickets.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-4 py-8 text-center text-muted-foreground">
+                      <td colSpan={11} className="px-4 py-8 text-center text-muted-foreground">
                         No tickets found matching the selected filters.
                       </td>
                     </tr>
                   ) : (
                     tickets.map((ticket) => (
-                    <tr key={ticket.id} className="border-t">
-                      <td className="px-3 py-2">
-                        <div className="font-semibold">{ticket.ticket_number}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {new Date(ticket.created_at).toLocaleString()}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${getPriorityColor(ticket.priority)}`}
+                      <tr key={ticket.id} className="border-t">
+                        <td className="px-3 py-2">
+                          <div className="font-semibold">{ticket.ticket_number}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {new Date(ticket.created_at).toLocaleString()}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${getPriorityColor(ticket.priority)}`}
+                          >
+                            {ticket.priority.charAt(0).toUpperCase() + ticket.priority.slice(1)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">{ticket.name}</td>
+                        <td className="px-3 py-2 text-sm text-muted-foreground">
+                          <Button variant="ghost" size="sm" onClick={() => setViewTicket(ticket)}>
+                            View
+                          </Button>
+                        </td>
+                        <td className="px-3 py-2">{ticket.sla?.respondByDisplay || "--"}</td>
+                        <td
+                          className={`px-3 py-2 ${((ticket as any).sla_status && ((ticket as any).sla_status === "overdue-respond" || (ticket as any).sla_status === "overdue-resolve")) || (ticket.sla?.respondDaysOver && ticket.sla.respondDaysOver > 0) ? "text-red-600 font-semibold" : "text-muted-foreground"}`}
                         >
-                          {ticket.priority.charAt(0).toUpperCase() + ticket.priority.slice(1)}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">{ticket.name}</td>
-                      <td className="px-3 py-2 text-sm text-muted-foreground">
-                        <Button variant="ghost" size="sm" onClick={() => setViewTicket(ticket)}>
-                          View
-                        </Button>
-                      </td>
-                      <td className="px-3 py-2">{ticket.sla?.respondByDisplay || "--"}</td>
-                      <td
-                        className={`px-3 py-2 ${((ticket as any).sla_status && ((ticket as any).sla_status === "overdue-respond" || (ticket as any).sla_status === "overdue-resolve")) || (ticket.sla?.respondDaysOver && ticket.sla.respondDaysOver > 0) ? "text-red-600 font-semibold" : "text-muted-foreground"}`}
-                      >
-                        {(() => {
-                          const svr = (ticket as any).sla_status;
-                          if (svr) {
-                            if (svr === "overdue-respond" || svr === "overdue-resolve") {
-                              const days =
-                                (ticket as any).respond_days_over ??
-                                ticket.sla?.respondDaysOver ??
-                                0;
-                              return `${days}d overdue`;
+                          {(() => {
+                            const svr = (ticket as any).sla_status;
+                            if (svr) {
+                              if (svr === "overdue-respond" || svr === "overdue-resolve") {
+                                const days =
+                                  (ticket as any).respond_days_over ??
+                                  ticket.sla?.respondDaysOver ??
+                                  0;
+                                return `${days}d overdue`;
+                              }
+                              return "On time";
                             }
-                            return "On time";
-                          }
-                          if (ticket.sla)
-                            return ticket.sla.respondDaysOver && ticket.sla.respondDaysOver > 0
-                              ? `${ticket.sla.respondDaysOver}d overdue`
-                              : "On time";
-                          return "--";
-                        })()}
-                      </td>
-                      <td className="px-3 py-2">{ticket.sla?.resolveByDisplay || "--"}</td>
-                      <td
-                        className={`px-3 py-2 ${((ticket as any).sla_status && ((ticket as any).sla_status === "overdue-resolve" || (ticket as any).sla_status === "overdue-respond")) || (ticket.sla?.resolveDaysOver && ticket.sla.resolveDaysOver > 0) ? "text-red-600 font-semibold" : "text-muted-foreground"}`}
-                      >
-                        {(() => {
-                          const svr = (ticket as any).sla_status;
-                          if (svr) {
-                            if (svr === "overdue-resolve" || svr === "overdue-respond") {
-                              const days =
-                                (ticket as any).resolve_days_over ??
-                                ticket.sla?.resolveDaysOver ??
-                                0;
-                              return `${days}d overdue`;
-                            }
-                            return "On time";
-                          }
-                          if (ticket.sla)
-                            return ticket.sla.resolveDaysOver && ticket.sla.resolveDaysOver > 0
-                              ? `${ticket.sla.resolveDaysOver}d overdue`
-                              : "On time";
-                          return "--";
-                        })()}
-                      </td>
-                      <td className="px-3 py-2">{ticket.issue_category}</td>
-                      <td className="px-3 py-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openUpdateDialog(ticket)}
+                            if (ticket.sla)
+                              return ticket.sla.respondDaysOver && ticket.sla.respondDaysOver > 0
+                                ? `${ticket.sla.respondDaysOver}d overdue`
+                                : "On time";
+                            return "--";
+                          })()}
+                        </td>
+                        <td className="px-3 py-2">{ticket.sla?.resolveByDisplay || "--"}</td>
+                        <td
+                          className={`px-3 py-2 ${((ticket as any).sla_status && ((ticket as any).sla_status === "overdue-resolve" || (ticket as any).sla_status === "overdue-respond")) || (ticket.sla?.resolveDaysOver && ticket.sla.resolveDaysOver > 0) ? "text-red-600 font-semibold" : "text-muted-foreground"}`}
                         >
-                          Update
-                        </Button>
-                      </td>
-                    </tr>
-                  )))}
+                          {(() => {
+                            const svr = (ticket as any).sla_status;
+                            if (svr) {
+                              if (svr === "overdue-resolve" || svr === "overdue-respond") {
+                                const days =
+                                  (ticket as any).resolve_days_over ??
+                                  ticket.sla?.resolveDaysOver ??
+                                  0;
+                                return `${days}d overdue`;
+                              }
+                              return "On time";
+                            }
+                            if (ticket.sla)
+                              return ticket.sla.resolveDaysOver && ticket.sla.resolveDaysOver > 0
+                                ? `${ticket.sla.resolveDaysOver}d overdue`
+                                : "On time";
+                            return "--";
+                          })()}
+                        </td>
+                        <td className="px-3 py-2">{ticket.issue_category}</td>
+                        <td className="px-3 py-2 text-xs">
+                          {(() => {
+                            const assignee = serviceUsers.find((u) => u.id === ticket.assigned_to);
+                            return assignee ? (
+                              <Badge variant="secondary" className="font-medium text-xs">
+                                {assignee.full_name}
+                              </Badge>
+                            ) : (
+                              <span className="text-muted-foreground">Unassigned</span>
+                            );
+                          })()}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!isReadOnly && !LOCKED_STATUSES.includes(ticket.status) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => openAssignDialog(ticket)}
+                                className="gap-1 text-xs"
+                              >
+                                <UserPlus className="w-3.5 h-3.5" /> Assign
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openTimelineDialog(ticket)}
+                              className="gap-1 text-xs"
+                            >
+                              <History className="w-3.5 h-3.5" /> Timeline
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openUpdateDialog(ticket)}
+                              disabled={!isReadOnly && LOCKED_STATUSES.includes(ticket.status)}
+                              className="text-xs"
+                            >
+                              {isReadOnly
+                                ? "View"
+                                : ticket.status === "resolved"
+                                  ? "Verify & Close"
+                                  : "Update"}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-4 text-xs sm:text-sm">
-              <div className="h-3 w-3 bg-green-600 rounded"></div>
-              <div className="text-sm">Under SLA Resolution</div>
-              <div className="h-3 w-3 bg-yellow-400 rounded ml-4"></div>
-              <div className="text-sm">Within 45 minutes of SLA Resolution</div>
-              <div className="h-3 w-3 bg-red-600 rounded ml-4"></div>
-              <div className="text-sm">Over SLA Resolution</div>
+              <div className="h-3.5 w-3.5 rounded bg-emerald-100 border border-emerald-300 dark:bg-emerald-950/40 dark:border-emerald-700"></div>
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-medium">Under SLA Resolution</div>
+              <div className="h-3.5 w-3.5 rounded bg-amber-100 border border-amber-300 dark:bg-amber-950/40 dark:border-amber-700 ml-2"></div>
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-medium">Within 45 minutes of SLA Resolution</div>
+              <div className="h-3.5 w-3.5 rounded bg-rose-100 border border-rose-300 dark:bg-rose-950/40 dark:border-rose-700 ml-2"></div>
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-medium">Over SLA Resolution</div>
             </div>
 
-            {/* Ticket grid by status */}
-            <div className="mt-4">
-              <h3 className="text-lg font-semibold mb-3">
-                Open Tickets by Service Group Membership
+            {/* Table of Open Tickets by Service Group Membership */}
+            <div className="mt-6 mb-6">
+              <h3 className="text-base sm:text-lg font-bold text-foreground mb-3 flex items-center justify-between">
+                <span>Open Tickets by Service Group Membership</span>
               </h3>
-              <div className="grid grid-cols-2 md:grid-cols-7 gap-3">
-                <div>
-                  <div className="text-sm text-muted-foreground">New Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "pending")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">Assigned Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "in-progress")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">In-Progress Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "in-progress")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">Completed Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "completed")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">On Hold Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "waiting-for-user")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">Awaiting Customer Response</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status === "waiting-for-user")
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-sm text-muted-foreground">Approval Pending Tickets</div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {tickets
-                      .filter((t) => t.status.startsWith("procure"))
-                      .slice(0, 20)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => openUpdateDialog(t)}
-                          className={`px-2 py-1 rounded text-xs ${getSLAColor(t)} cursor-pointer`}
-                        >
-                          {t.ticket_number}
-                        </button>
-                      ))}
-                  </div>
-                </div>
+              <div className="overflow-x-auto rounded-xl border border-border/60 bg-card shadow-xs">
+                <table className="w-full text-left border-collapse min-w-[750px]">
+                  <thead>
+                    <tr className="bg-slate-50/80 dark:bg-slate-900/60 border-b border-border/60">
+                      {BOARD_COLUMNS.map((col) => {
+                        const count = tickets.filter((t) => col.statuses.includes(t.status)).length;
+                        return (
+                          <th
+                            key={col.label}
+                            className="px-3.5 py-3 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 border-r last:border-r-0 border-border/40"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate">{col.label}</span>
+                              <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold shrink-0">
+                                {count}
+                              </span>
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      {BOARD_COLUMNS.map((col) => {
+                        const colTickets = tickets
+                          .filter((t) => col.statuses.includes(t.status))
+                          .slice(0, 20);
+
+                        return (
+                          <td
+                            key={col.label}
+                            className="align-top p-3 border-r last:border-r-0 border-border/40 bg-card/50 min-w-[130px]"
+                          >
+                            {colTickets.length === 0 ? (
+                              <div className="text-xs text-muted-foreground/60 italic py-2 text-center">
+                                No tickets
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2">
+                                {colTickets.map((t) => (
+                                  <button
+                                    key={t.id}
+                                    onClick={() => openUpdateDialog(t)}
+                                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold ${getSLAColor(t)} cursor-pointer transition-all duration-200 hover:scale-[1.02] shadow-xs text-center flex items-center justify-center`}
+                                    title={`Click to view/update ${t.ticket_number} (${t.priority} priority)`}
+                                  >
+                                    {t.ticket_number}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -1366,53 +1103,6 @@ const AdminTicketDashboard = () => {
             />
           </CardContent>
         </Card>
-
-        {/* Email PDF Dialog */}
-        <Dialog open={showEmailDialog} onOpenChange={setShowEmailDialog}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>E-mail Ticket Report</DialogTitle>
-              <DialogDescription>
-                Send the generated ticket report as a PDF attachment to a recipient email address.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4">
-              <div>
-                <Label>To</Label>
-                <Input
-                  value={emailForm.to}
-                  onChange={(e) => setEmailForm((prev) => ({ ...prev, to: e.target.value }))}
-                  placeholder="recipient@example.com"
-                />
-              </div>
-              <div>
-                <Label>Subject</Label>
-                <Input
-                  value={emailForm.subject}
-                  onChange={(e) => setEmailForm((prev) => ({ ...prev, subject: e.target.value }))}
-                />
-              </div>
-              <div>
-                <Label>Body</Label>
-                <Textarea
-                  value={emailForm.body}
-                  onChange={(e) => setEmailForm((prev) => ({ ...prev, body: e.target.value }))}
-                  rows={4}
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setShowEmailDialog(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={() => sendReportByEmail(emailForm.to, emailForm.subject, emailForm.body)}
-                >
-                  Send Email
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
 
         {/* Update Ticket Dialog */}
         <Dialog open={showUpdateDialog} onOpenChange={setShowUpdateDialog}>
@@ -1449,7 +1139,7 @@ const AdminTicketDashboard = () => {
                         <SelectItem value="pending">Pending</SelectItem>
                         <SelectItem value="in-progress">In Progress</SelectItem>
                         <SelectItem value="waiting-for-user">Waiting for User</SelectItem>
-
+                        <SelectItem value="resolved">Resolved</SelectItem>
                         <SelectItem value="completed">Completed</SelectItem>
                       </SelectContent>
                     </Select>
@@ -1604,6 +1294,202 @@ const AdminTicketDashboard = () => {
                 </Button>
               </div>
             </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Assign to Service Staff Dialog */}
+        <Dialog open={!!assignTarget} onOpenChange={(o) => !o && setAssignTarget(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Assign Ticket — {assignTarget?.ticket_number || ""}</DialogTitle>
+              <DialogDescription>
+                Assign this ticket to a Service department staff member (e.g. Plumber, Electrician, Maintenance).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label>1. Service Department</Label>
+                <Select
+                  value={assignDeptFilter}
+                  onValueChange={(dept) => {
+                    setAssignDeptFilter(dept);
+                    const current = serviceUsers.find((u) => u.id === assignUserId);
+                    if (dept !== "all" && current?.department_name !== dept) {
+                      setAssignUserId("");
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Filter by department..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Service Departments</SelectItem>
+                    {Array.from(new Set(serviceUsers.map((u) => u.department_name)))
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((dept) => (
+                        <SelectItem key={dept} value={dept}>
+                          {dept}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>2. Service Staff Member *</Label>
+                <Select value={assignUserId} onValueChange={setAssignUserId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select service staff..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(() => {
+                      const filteredStaff =
+                        assignDeptFilter === "all"
+                          ? serviceUsers
+                          : serviceUsers.filter((u) => u.department_name === assignDeptFilter);
+                      return filteredStaff.length === 0 ? (
+                        <SelectItem value="_none" disabled>
+                          {serviceUsers.length === 0
+                            ? "No users with Service role found. Create one in Users."
+                            : `No service staff in ${assignDeptFilter}.`}
+                        </SelectItem>
+                      ) : (
+                        filteredStaff.map((u) => (
+                          <SelectItem key={u.id} value={u.id}>
+                            {u.full_name} · {u.department_name} ({u.open_tickets} open)
+                          </SelectItem>
+                        ))
+                      );
+                    })()}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Assignment Instructions (Optional)</Label>
+                <Textarea
+                  value={assignNotes}
+                  onChange={(e) => setAssignNotes(e.target.value)}
+                  placeholder="Location, contact details, or repair instructions..."
+                  rows={3}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" onClick={() => setAssignTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  disabled={!assignUserId || assigning}
+                  onClick={() => setConfirmAssignOpen(true)}
+                  className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full"
+                >
+                  {assigning ? "Assigning..." : "Assign Ticket"}
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        <ConfirmActionDialog
+          open={confirmAssignOpen}
+          onOpenChange={setConfirmAssignOpen}
+          title="Confirm Ticket Assignment"
+          description={`Assign ${assignTarget?.ticket_number || "this ticket"} to ${serviceUsers.find((u) => u.id === assignUserId)?.full_name || "selected staff"}?`}
+          confirmLabel="Confirm Assignment"
+          onConfirm={handleConfirmAssign}
+          loading={assigning}
+        />
+
+        {/* Full Ticket Audit Timeline & Proof of Work Dialog */}
+        <Dialog open={!!timelineTicket} onOpenChange={(o) => !o && setTimelineTicket(null)}>
+          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Clock className="w-5 h-5 text-indigo-600" />
+                Ticket Process Timeline — {timelineTicket?.ticket_number || ""}
+              </DialogTitle>
+              <DialogDescription>
+                Complete chronological history from creation, service assignment, proof of work, to closure.
+              </DialogDescription>
+            </DialogHeader>
+            {timelineLoading ? (
+              <div className="py-8 text-center text-sm text-muted-foreground">
+                Loading ticket timeline...
+              </div>
+            ) : (
+              <div className="space-y-4 py-2">
+                <div className="p-3 rounded-lg bg-muted/40 border text-xs space-y-1">
+                  <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                    <span>Ticket Raised • {new Date(timelineTicket?.created_at).toLocaleString("en-IN")}</span>
+                    <Badge variant="outline" className="capitalize">
+                      {timelineTicket?.status}
+                    </Badge>
+                  </div>
+                  <div className="text-muted-foreground">
+                    By {timelineTicket?.name || "User"} ({timelineTicket?.department || "General"})
+                    {timelineTicket?.assignee_name
+                      ? ` • Assigned to: ${timelineTicket.assignee_name}`
+                      : ""}
+                  </div>
+                </div>
+
+                {timelineItems.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-4">
+                    No updates logged yet.
+                  </p>
+                ) : (
+                  <div className="relative pl-5 border-l-2 border-border space-y-4">
+                    {timelineItems.map((item) => (
+                      <div key={item.id} className="relative space-y-1">
+                        <span className="absolute -left-[25px] top-1 w-3 h-3 rounded-full bg-indigo-600 ring-4 ring-background" />
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold">
+                            {item.actor_name}{" "}
+                            <span className="text-muted-foreground font-normal uppercase">
+                              ({item.actor_role})
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground">
+                            {new Date(item.created_at).toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        {item.status_to && (
+                          <div className="text-xs">
+                            <Badge variant="outline" className="text-[11px]">
+                              {item.status_from ? `${item.status_from} → ` : ""}
+                              {item.status_to}
+                            </Badge>
+                          </div>
+                        )}
+                        {item.notes && (
+                          <p className="text-xs text-foreground/90 whitespace-pre-line">
+                            {item.notes}
+                          </p>
+                        )}
+                        {item.proof_url && (
+                          <div className="pt-1 space-y-1.5">
+                            <a
+                              href={item.proof_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> View Proof of Work{" "}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                            {!item.proof_url.toLowerCase().endsWith(".pdf") && (
+                              <img
+                                src={item.proof_url}
+                                alt="Proof of work"
+                                className="max-h-48 rounded-lg border object-contain"
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </DialogContent>
         </Dialog>
       </div>

@@ -15,11 +15,21 @@ export const APPROVAL_ROLES = [
   "evp",
   "hod",
   "finance",
+  "service",
 ];
 
 export type PendingApprovalNotification = {
   id: string;
-  type: "pr" | "po" | "cs" | "invoice" | "amendment" | "emergency" | "rateContract";
+  type:
+    | "pr"
+    | "po"
+    | "cs"
+    | "invoice"
+    | "amendment"
+    | "emergency"
+    | "rateContract"
+    | "vendor"
+    | "ticket";
   title: string;
   subtitle: string;
   badgeText: string;
@@ -67,44 +77,39 @@ export function useApprovalNotifications() {
     staleTime: 30000,
   });
 
-  // Real-time synchronization using Supabase postgres_changes
+  // Real-time synchronization using Supabase postgres_changes (debounced to coalesce multi-table updates)
   useEffect(() => {
     if (!userId || !hasApprovalAccess) return;
 
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleInvalidate = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
+      }, 250);
+    };
+
     const channel = supabase
-      .channel("approval-notifications-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "purchase_requisitions" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "purchase_orders" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "comparative_statements" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "invoices" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "po_amendments" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "emergency_procurements" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "rate_contracts" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-      })
+      .channel(`approval-notifications-live-${userId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "purchase_requisitions" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "purchase_orders" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "comparative_statements" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "invoices" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "po_amendments" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "emergency_procurements" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "rate_contracts" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "vendors" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "tickets" }, scheduleInvalidate)
+      .on("postgres_changes", { event: "*", schema: "public", table: "ticket_updates" }, scheduleInvalidate)
       .subscribe();
 
     // Listen to local application events when decisions are saved
-    const handleLocalApprovalAction = () => {
-      queryClient.invalidateQueries({ queryKey: ["my-pending-approvals", userId] });
-    };
-    window.addEventListener("approval-updated", handleLocalApprovalAction);
+    window.addEventListener("approval-updated", scheduleInvalidate);
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
-      window.removeEventListener("approval-updated", handleLocalApprovalAction);
+      window.removeEventListener("approval-updated", scheduleInvalidate);
     };
   }, [userId, hasApprovalAccess, queryClient]);
 
@@ -217,6 +222,48 @@ export function useApprovalNotifications() {
       });
     });
 
+    // 7b. Vendor Empanelment (EVP / Admin)
+    (data.vendors ?? []).forEach((v: any) => {
+      list.push({
+        id: `vendor-${v.id}`,
+        type: "vendor",
+        title: v.name || "Vendor Application",
+        subtitle: `GST: ${v.gst_number || "N/A"} • Empanelment Review`,
+        badgeText: "VENDOR",
+        createdAt: v.created_at,
+        tab: "vendors",
+        raw: v,
+      });
+    });
+
+    // 7c. Assigned Service Tickets (Service role)
+    (data.assignedTickets ?? []).forEach((t: any) => {
+      list.push({
+        id: `ticket-${t.id}`,
+        type: "ticket",
+        title: t.ticket_number || "Service Ticket",
+        subtitle: `${t.department || "General"} • ${t.issue_category || "Service"} (${t.priority})`,
+        badgeText: t.status === "in-progress" ? "In Progress" : "Assigned Ticket",
+        createdAt: t.updated_at || t.created_at,
+        tab: "service",
+        raw: t,
+      });
+    });
+
+    // 7d. Admin Ticket Action Queue (Unassigned pending tickets + Resolved tickets awaiting Verify & Close)
+    (data.adminTickets ?? []).forEach((t: any) => {
+      list.push({
+        id: `admin-ticket-${t.id}`,
+        type: "ticket",
+        title: t.ticket_number || "Ticket",
+        subtitle: `${t.department || "General"} • ${t.issue_category || "Issue"} (${t.priority})`,
+        badgeText: t.status === "resolved" ? "Verify & Close" : "Needs Assignment",
+        createdAt: t.updated_at || t.created_at,
+        tab: "admin-tickets",
+        raw: t,
+      });
+    });
+
     // Sort newest first
     list.sort((a, b) => {
       const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -235,6 +282,8 @@ export function useApprovalNotifications() {
     invoices: 0,
     emergency: 0,
     rateContracts: 0,
+    vendors: 0,
+    tickets: 0,
     total: 0,
   };
 

@@ -22,6 +22,14 @@ async function rolesOf(context: any) {
   return { db, held: roles.map((r) => r.role) };
 }
 
+/** Vendor phone is mandatory: it's where WhatsApp sends the PO and quotation links. */
+function vendorPhoneError(phone: unknown): string | null {
+  const digits = String(phone ?? "").replace(/[\s-]/g, "");
+  return /^\+?[0-9]{10,15}$/.test(digits)
+    ? null
+    : "Enter the vendor's phone number (10–15 digits); it's used for WhatsApp.";
+}
+
 function deny(held: string[], allowed: string[], action: string) {
   if (held.includes("admin")) return null;
   if (allowed.some((a) => held.includes(a))) return null;
@@ -35,45 +43,95 @@ export const applyEmpanelment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: VendorApplicationInput) => input)
   .handler(async ({ data, context }) => {
-    if (!data.name?.trim()) return { ok: false as const, error: "Vendor name is required." };
+    const { isReadOnlyUser } = await import("@/lib/roleAliases");
+    if (isReadOnlyUser((await rolesOf(context)).held))
+      return { ok: false as const, error: "Your role has read-only access." };
+
+    const name = (data.name ?? "").trim();
+    const contactPerson = String(
+      data.contact_person || (data.bank_details as any)?.contact_person || "",
+    ).trim();
+    const email = String(data.email || (data.bank_details as any)?.email || "").trim();
+    const phone = String(data.phone || (data.bank_details as any)?.phone || "").trim();
+    const address = String(data.registered_address ?? "").trim();
+    const gst = String(data.gst_number ?? "").trim().toUpperCase();
+    const pan = String(data.pan_number ?? "").trim().toUpperCase();
+    const bankName = String((data.bank_details as any)?.bank_name ?? "").trim();
+    const accountNo = String((data.bank_details as any)?.account_no ?? "").trim();
+    const ifsc = String((data.bank_details as any)?.ifsc ?? "").trim().toUpperCase();
+
+    if (!name) return { ok: false as const, error: "Vendor legal name is required." };
+    if (!contactPerson) return { ok: false as const, error: "Contact person name is required." };
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return { ok: false as const, error: "A valid email address is required." };
+    const phoneErr = vendorPhoneError(phone);
+    if (phoneErr) return { ok: false as const, error: phoneErr };
+    if (!address) return { ok: false as const, error: "Registered address is required." };
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gst))
+      return { ok: false as const, error: "Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5)." };
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan))
+      return { ok: false as const, error: "Enter a valid 10-character PAN number (e.g. ABCDE1234F)." };
+    if (!bankName) return { ok: false as const, error: "Bank name is required." };
+    if (!accountNo || !/^[0-9]{6,20}$/.test(accountNo))
+      return { ok: false as const, error: "Enter a valid bank account number (6–20 digits)." };
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc))
+      return { ok: false as const, error: "Enter a valid 11-character Bank IFSC code (e.g. HDFC0001234)." };
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    // Enforce unique PAN number (2 vendors may share the same GSTIN, but PAN must be unique)
+    const { data: existingPan } = await supabaseAdmin
+      .from("vendors")
+      .select("id, name")
+      .ilike("pan_number", pan)
+      .limit(1)
+      .maybeSingle();
+
+    if (existingPan) {
+      return {
+        ok: false as const,
+        error: `Vendor with this PAN number (${pan}) already exists (${existingPan.name}).`,
+      };
+    }
 
     // Consolidate bank details, contact person, email, phone, and categories into JSON
     const mergedDetails = {
       ...(data.bank_details ?? {}),
-      email: data.email || (data.bank_details as any)?.email || null,
-      phone: data.phone || (data.bank_details as any)?.phone || null,
-      contact_person: data.contact_person || (data.bank_details as any)?.contact_person || null,
+      bank_name: bankName,
+      account_no: accountNo,
+      ifsc,
+      email,
+      phone,
+      contact_person: contactPerson,
       categories: data.categories || (data.bank_details as any)?.categories || [],
     };
 
     const { data: vendor, error } = await supabaseAdmin
       .from("vendors")
       .insert({
-        name: data.name.trim(),
-        registered_address: data.registered_address,
-        gst_number: data.gst_number,
-        pan_number: data.pan_number,
+        name,
+        registered_address: address,
+        gst_number: gst,
+        pan_number: pan,
         bank_details_json: mergedDetails,
         status: "applied",
         created_by: context.userId,
       })
-      .select("id, name, status, registered_address, gst_number, pan_number, bank_details_json, created_at")
+      .select(
+        "id, name, status, registered_address, gst_number, pan_number, bank_details_json, created_at",
+      )
       .single();
 
     if (error) return { ok: false as const, error: error.message };
 
     if (data.documents?.length) {
-      await supabaseAdmin
-        .from("vendor_documents")
-        .insert(
-          data.documents.map((d) => ({
-            vendor_id: vendor.id,
-            doc_type: d.doc_type,
-            file_url: d.file_url,
-          })),
-        );
+      await supabaseAdmin.from("vendor_documents").insert(
+        data.documents.map((d) => ({
+          vendor_id: vendor.id,
+          doc_type: d.doc_type,
+          file_url: d.file_url,
+        })),
+      );
     }
     return { ok: true as const, vendor };
   });
@@ -102,16 +160,30 @@ export const evaluateVendor = createServerFn({ method: "POST" })
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { error } = await supabaseAdmin.from("vendor_evaluations").insert({
-      vendor_id: data.vendor_id,
+    const { data: existingEval } = await supabaseAdmin
+      .from("vendor_evaluations")
+      .select("id")
+      .eq("vendor_id", data.vendor_id)
+      .order("decided_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const evalPayload = {
       technical_capability: data.technical_capability,
       experience_past_performance: data.experience_past_performance,
       service_support: data.service_support,
       financial_reasonableness: data.financial_reasonableness,
       decision: data.decision,
       decided_by: context.userId,
+      decided_at: new Date().toISOString(),
       notes: data.notes ?? null,
-    });
+    };
+
+    const { error } = existingEval
+      ? await supabaseAdmin.from("vendor_evaluations").update(evalPayload).eq("id", existingEval.id)
+      : await supabaseAdmin
+          .from("vendor_evaluations")
+          .insert({ vendor_id: data.vendor_id, ...evalPayload });
     if (error) return { ok: false as const, error: error.message };
 
     const { error: updateError } = await supabaseAdmin
@@ -256,6 +328,42 @@ export const blacklistVendor = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+export const reinstateVendor = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    (input: { vendor_id: string; status: "empanelled" | "under_review" }) => input,
+  )
+  .handler(async ({ data, context }) => {
+    const { held } = await rolesOf(context);
+    const d = deny(held, ["evp"], "reinstate a debarred vendor");
+    if (d) return d;
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const today = new Date();
+    const expiry = new Date(today);
+    expiry.setFullYear(expiry.getFullYear() + 1);
+
+    const patch =
+      data.status === "empanelled"
+        ? {
+            status: "empanelled",
+            empanelled_on: today.toISOString().slice(0, 10),
+            empanelment_expiry: expiry.toISOString().slice(0, 10),
+            updated_at: today.toISOString(),
+          }
+        : {
+            status: "under_review",
+            updated_at: today.toISOString(),
+          };
+
+    const { error } = await supabaseAdmin
+      .from("vendors")
+      .update(patch)
+      .eq("id", data.vendor_id);
+    if (error) return { ok: false as const, error: error.message };
+    return { ok: true as const };
+  });
+
 export const listVendorsForReview = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
@@ -272,8 +380,10 @@ export const listVendorsForReview = createServerFn({ method: "POST" })
     // Also fetch evaluations so UI knows if an applied vendor has been evaluated
     const { data: evals } = await supabaseAdmin
       .from("vendor_evaluations")
-      .select("id, vendor_id, technical_capability, experience_past_performance, service_support, financial_reasonableness, decision, notes, created_at, decided_at")
-      .order("created_at", { ascending: false });
+      .select(
+        "id, vendor_id, technical_capability, experience_past_performance, service_support, financial_reasonableness, decision, notes, decided_at",
+      )
+      .order("decided_at", { ascending: false });
 
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const roles = await getCallerRoles(context.supabase as any, context.userId);
@@ -288,21 +398,15 @@ export const listVendorsForReview = createServerFn({ method: "POST" })
 export const updateVendorContact = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator(
-    (input: {
-      vendor_id: string;
-      email: string;
-      phone: string;
-      contact_person?: string | null;
-    }) => input,
+    (input: { vendor_id: string; email: string; phone: string; contact_person?: string | null }) =>
+      input,
   )
   .handler(async ({ data, context }) => {
     const { held } = await rolesOf(context);
-    const d = deny(
-      held,
-      ["admin", "evp", "procurement_officer"],
-      "update vendor contact details",
-    );
+    const d = deny(held, ["admin", "evp", "procurement_officer"], "update vendor contact details");
     if (d) return d;
+    const phoneErr = vendorPhoneError(data.phone);
+    if (phoneErr) return { ok: false as const, error: phoneErr };
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -341,3 +445,128 @@ export const updateVendorContact = createServerFn({ method: "POST" })
     return { ok: true as const, updatedDetails };
   });
 
+export const getVendorHistory = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { vendor_id: string }) => input)
+  .handler(async ({ data, context }) => {
+    const { held } = await rolesOf(context);
+    const d = deny(
+      held,
+      [
+        "admin",
+        "evp",
+        "procurement_officer",
+        "procurement_executive",
+        "purchase_committee",
+        "finance",
+        "auditor",
+        "corporate_office",
+      ],
+      "view vendor history",
+    );
+    if (d) return d;
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const [
+      { data: vendor },
+      { data: pos },
+      { data: invoices },
+      { data: payments },
+      { data: rfqInvites },
+      { data: quoteLines },
+      { data: evaluations },
+      { data: ratings },
+    ] = await Promise.all([
+      supabaseAdmin.from("vendors").select("*").eq("id", data.vendor_id).maybeSingle(),
+      supabaseAdmin
+        .from("purchase_orders")
+        .select("*, purchase_requisitions(pr_number, scope, category)")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin
+        .from("invoices")
+        .select("*, purchase_orders(po_number)")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin.from("payments").select("*"),
+      supabaseAdmin
+        .from("rfq_vendors")
+        .select("*, rfqs(rfq_number, status, created_at)")
+        .eq("vendor_id", data.vendor_id)
+        .order("sent_at", { ascending: false }),
+      supabaseAdmin
+        .from("quotation_lines")
+        .select("id, rfq_id, total_price")
+        .eq("vendor_id", data.vendor_id),
+      supabaseAdmin
+        .from("vendor_evaluations")
+        .select("*")
+        .eq("vendor_id", data.vendor_id)
+        .order("decided_at", { ascending: false })
+        .limit(1),
+      supabaseAdmin
+        .from("vendor_ratings")
+        .select("*")
+        .eq("vendor_id", data.vendor_id)
+        .order("created_at", { ascending: false })
+        .limit(1),
+    ]);
+
+    if (!vendor) return { ok: false as const, error: "Vendor not found." };
+
+    const payByInvoice = new Map<string, any>();
+    for (const p of payments ?? []) {
+      if (p.invoice_id) payByInvoice.set(p.invoice_id, p);
+    }
+
+    const quoteTotalByRfq = new Map<string, number>();
+    for (const q of quoteLines ?? []) {
+      quoteTotalByRfq.set(
+        q.rfq_id,
+        (quoteTotalByRfq.get(q.rfq_id) ?? 0) + Number(q.total_price || 0),
+      );
+    }
+
+    const enrichedInvoices = (invoices ?? []).map((inv: any) => {
+      const pay = payByInvoice.get(inv.id);
+      return {
+        ...inv,
+        payment_ref: pay?.utr_number || pay?.reference_number || "—",
+        paid_at: pay?.paid_at || pay?.created_at || null,
+      };
+    });
+
+    const enrichedRfqs = (rfqInvites ?? []).map((rv: any) => ({
+      ...rv,
+      quoted_total: quoteTotalByRfq.get(rv.rfq_id) ?? null,
+    }));
+
+    const totalPoValue = (pos ?? []).reduce((s: number, p: any) => s + Number(p.total_amount || 0), 0);
+    const totalInvoicedValue = enrichedInvoices.reduce(
+      (s: number, i: any) => s + Number(i.invoice_amount || 0),
+      0,
+    );
+    const totalPaidValue = enrichedInvoices
+      .filter((i: any) => i.match_status === "paid")
+      .reduce((s: number, i: any) => s + Number(i.approved_amount ?? i.invoice_amount ?? 0), 0);
+
+    return {
+      ok: true as const,
+      vendor,
+      pos: pos ?? [],
+      invoices: enrichedInvoices,
+      rfqs: enrichedRfqs,
+      latestEvaluation: evaluations?.[0] ?? null,
+      latestRating: ratings?.[0] ?? null,
+      summary: {
+        totalPos: (pos ?? []).length,
+        totalPoValue,
+        totalInvoices: enrichedInvoices.length,
+        totalInvoicedValue,
+        totalPaidValue,
+        totalRfqsInvited: enrichedRfqs.length,
+        totalQuotesSubmitted: enrichedRfqs.filter((r: any) => r.response_received_at || r.quoted_total !== null).length,
+      },
+    };
+  });
