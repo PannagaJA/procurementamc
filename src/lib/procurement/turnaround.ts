@@ -49,12 +49,20 @@ const who = (role: string | null | undefined, fallback: string) =>
 export const TARGETS = {
   prApproval: 2, // §8.3
   quotes: 7, // §8.4, unless the RFQ has its own deadline
-  poApproval: 1, // §8.5
+  poApproval: 1, // §8.5 (Director / PC / Principal: 1 working day)
+  poApprovalEvp: 2, // §8.5 (EVP: 2 working days)
   poIssue: 1, // §8.5
   goodsInspection: 2, // §8.6
   invoice: 5, // §8.7
   invoiceHold: 3, // §8.7 discrepancies: 2–3 working days
 };
+
+/** PO approval target is 2 working days when routed to EVP, 1 working day otherwise (SOP §8.5). */
+export function poApprovalTarget(approverRole: string | null | undefined): number {
+  return ["evp", "chairman", "vice_chairman"].includes(String(approverRole || "").toLowerCase())
+    ? TARGETS.poApprovalEvp
+    : TARGETS.poApproval;
+}
 
 export async function loadTurnaround(now = new Date()): Promise<TurnaroundItem[]> {
   const db = supabase as any;
@@ -126,7 +134,7 @@ export async function loadTurnaround(now = new Date()): Promise<TurnaroundItem[]
         awaitingIssue ? (po.approved_at ?? po.created_at) : po.created_at,
         now,
       ),
-      targetDays: awaitingIssue ? TARGETS.poIssue : TARGETS.poApproval,
+      targetDays: awaitingIssue ? TARGETS.poIssue : poApprovalTarget(po.current_approver_role),
       path: awaitingIssue ? "/procurement/orders" : "/procurement/approvals",
     });
   }

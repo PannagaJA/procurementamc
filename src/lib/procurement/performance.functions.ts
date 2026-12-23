@@ -1,7 +1,7 @@
 /** User performance & SLA tracking server functions (EVP & Admin). */
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { TARGETS } from "@/lib/procurement/turnaround";
+import { poApprovalTarget, TARGETS } from "@/lib/procurement/turnaround";
 
 export type UserPerformanceRow = {
   userId: string;
@@ -149,7 +149,7 @@ export const getUserPerformanceMatrix = createServerFn({ method: "GET" })
         else poApproved++;
         const days = workingDaysBetween(po.created_at, po.approved_at);
         turnaroundDays.push(days);
-        if (days <= TARGETS.poApproval) onTimeCount++;
+        if (days <= poApprovalTarget(po.current_approver_role)) onTimeCount++;
       }
 
       for (const cs of css ?? []) {
@@ -174,7 +174,9 @@ export const getUserPerformanceMatrix = createServerFn({ method: "GET" })
       for (const po of openPos) {
         if (!po.current_approver_role || !roles.includes(po.current_approver_role)) continue;
         pendingCount++;
-        if (workingDaysBetween(po.created_at, nowIso) > TARGETS.poApproval) overdueCount++;
+        if (workingDaysBetween(po.created_at, nowIso) > poApprovalTarget(po.current_approver_role)) {
+          overdueCount++;
+        }
       }
 
       const totalActions = prApproved + poApproved + csApproved + rejectedCount;
