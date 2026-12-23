@@ -12,6 +12,24 @@
  * - Automatic double-entry balance: Debits (Expense / Capital Asset + Input GST) === Credits (Vendor / Bank Ledger).
  */
 
+export interface TallyExportConfig {
+  companyName: string;
+  cgstLedger: string;
+  sgstLedger: string;
+  igstLedger: string;
+  bankLedger: string;
+  eduModeDates?: boolean;
+}
+
+export const DEFAULT_TALLY_CONFIG: TallyExportConfig = {
+  companyName: "AMC Group of Institutions",
+  cgstLedger: "Input CGST",
+  sgstLedger: "Input SGST",
+  igstLedger: "Input IGST",
+  bankLedger: "State Bank of India — Current A/c 10928347201",
+  eduModeDates: false,
+};
+
 export interface JournalEntryLine {
   accountCode: string;
   accountName: string;
@@ -20,12 +38,16 @@ export interface JournalEntryLine {
   costCenter: string;
   narration: string;
   assetTag?: string | null;
+  ledgerCategory?: "expense" | "asset" | "tax" | "vendor" | "bank";
+  billRef?: string | null;
 }
 
 export interface GlVoucher {
   voucherNumber: string;
+  remoteId?: string;
   date: string;
   voucherType: "Journal" | "Payment";
+  invoiceId?: string;
   invoiceNumber: string;
   poNumber: string;
   prNumber: string;
@@ -96,7 +118,7 @@ export function mapToGlAccounts(category = "routine_consumable", isAsset = false
 /**
  * Transforms an invoice and its payment/GRN records into a balanced double-entry voucher.
  */
-export function buildGlVoucher(invoice: any): GlVoucher {
+export function buildGlVoucher(invoice: any, config?: Partial<TallyExportConfig>): GlVoucher {
   const po = invoice.purchase_orders || {};
   const pr = po.purchase_requisitions || {};
   const payment = invoice.payments && invoice.payments.length > 0 ? invoice.payments[0] : null;
@@ -112,6 +134,11 @@ export function buildGlVoucher(invoice: any): GlVoucher {
   const vendorName = invoice.vendors?.name || po.vendors?.name || "Empanelled Vendor";
   const vendorGstin = invoice.vendor_gstin || po.vendors?.gst_number || "29AAACA1234A1Z5";
   const deptName = pr.departments?.name || "Institutional General Fund";
+
+  const cgstLedger = config?.cgstLedger?.trim() || DEFAULT_TALLY_CONFIG.cgstLedger;
+  const sgstLedger = config?.sgstLedger?.trim() || DEFAULT_TALLY_CONFIG.sgstLedger;
+  const igstLedger = config?.igstLedger?.trim() || DEFAULT_TALLY_CONFIG.igstLedger;
+  const bankLedger = config?.bankLedger?.trim() || DEFAULT_TALLY_CONFIG.bankLedger;
 
   const category = pr.category || "routine_consumable";
   const isAsset = category.includes("equipment") || category.includes("asset");
@@ -133,6 +160,7 @@ export function buildGlVoucher(invoice: any): GlVoucher {
     costCenter: deptName,
     narration: `${isCapitalAsset ? "Asset Capitalization" : "Procurement"} against PO ${poNumber} (PR: ${prNumber}). Inv: ${invNumber}`,
     assetTag: assetTags[0] || null,
+    ledgerCategory: isCapitalAsset ? "asset" : "expense",
   });
 
   // 2. DEBIT: Input Tax Accounts (CGST & SGST for Karnataka / IGST interstate)
@@ -140,29 +168,32 @@ export function buildGlVoucher(invoice: any): GlVoucher {
   if (isInterState) {
     lines.push({
       accountCode: "1250-TAX-IGST",
-      accountName: "Input Tax Credit — IGST (18%)",
+      accountName: igstLedger,
       type: "DEBIT",
       amount: taxes,
       costCenter: deptName,
       narration: `Input IGST on Invoice ${invNumber} from ${vendorName}`,
+      ledgerCategory: "tax",
     });
   } else {
     const halfTax = Math.round(taxes / 2);
     lines.push({
       accountCode: "1251-TAX-CGST",
-      accountName: "Input Tax Credit — CGST (9%)",
+      accountName: cgstLedger,
       type: "DEBIT",
       amount: halfTax,
       costCenter: deptName,
       narration: `Input CGST on Invoice ${invNumber}`,
+      ledgerCategory: "tax",
     });
     lines.push({
       accountCode: "1252-TAX-SGST",
-      accountName: "Input Tax Credit — SGST (9%)",
+      accountName: sgstLedger,
       type: "DEBIT",
       amount: taxes - halfTax,
       costCenter: deptName,
       narration: `Input SGST on Invoice ${invNumber}`,
+      ledgerCategory: "tax",
     });
   }
 
@@ -170,11 +201,12 @@ export function buildGlVoucher(invoice: any): GlVoucher {
   if (isPaid) {
     lines.push({
       accountCode: "1010-BANK-SBI",
-      accountName: "State Bank of India — Current A/c 10928347201",
+      accountName: bankLedger,
       type: "CREDIT",
       amount: total,
       costCenter: "Central Accounts Division",
       narration: `Direct Disbursement via ${payment?.payment_mode?.toUpperCase() || "RTGS"} (Ref: ${payment?.external_ref || "UTR-VERIFIED"}) for Inv ${invNumber}`,
+      ledgerCategory: "bank",
     });
   } else {
     lines.push({
@@ -184,6 +216,8 @@ export function buildGlVoucher(invoice: any): GlVoucher {
       amount: total,
       costCenter: deptName,
       narration: `Bill booked for ${vendorName} against PO ${poNumber}`,
+      ledgerCategory: "vendor",
+      billRef: invNumber,
     });
   }
 
@@ -192,8 +226,10 @@ export function buildGlVoucher(invoice: any): GlVoucher {
 
   return {
     voucherNumber,
+    remoteId: `AMC-${invoice.id || voucherNumber}`,
     date: dateStr.split("T")[0],
     voucherType: isPaid ? "Payment" : "Journal",
+    invoiceId: invoice.id,
     invoiceNumber: invNumber,
     poNumber,
     prNumber,
@@ -209,28 +245,150 @@ export function buildGlVoucher(invoice: any): GlVoucher {
 }
 
 /**
+ * Clamps YYYY-MM-DD to the 1st of that month so TallyPrime Educational Mode accepts the date.
+ */
+export function clampToTallyEduDate(isoDate: string): string {
+  const parts = (isoDate || "").split("-");
+  if (parts.length >= 2) {
+    return `${parts[0]}-${parts[1]}-01`;
+  }
+  return isoDate;
+}
+
+/**
+ * Generates Tally Prime / Tally.ERP 9 XML Masters (Cost Centres, Expense/Asset, Tax, Bank & Vendor Ledgers).
+ */
+export function generateTallyMastersXml(vouchers: GlVoucher[], config?: Partial<TallyExportConfig>): string {
+  const companyName = config?.companyName?.trim() || DEFAULT_TALLY_CONFIG.companyName;
+
+  const costCentres = new Set<string>();
+  const ledgers = new Map<string, { parent: string; isCostCentresOn?: boolean; isBillWiseOn?: boolean; gstin?: string }>();
+
+  vouchers.forEach((v) => {
+    v.lines.forEach((l) => {
+      if (l.costCenter && (l.ledgerCategory === "expense" || l.ledgerCategory === "asset")) {
+        costCentres.add(l.costCenter);
+      }
+
+      if (!ledgers.has(l.accountName)) {
+        if (l.ledgerCategory === "asset") {
+          ledgers.set(l.accountName, { parent: "Fixed Assets", isCostCentresOn: true });
+        } else if (l.ledgerCategory === "expense") {
+          ledgers.set(l.accountName, { parent: "Indirect Expenses", isCostCentresOn: true });
+        } else if (l.ledgerCategory === "tax") {
+          ledgers.set(l.accountName, { parent: "Duties & Taxes" });
+        } else if (l.ledgerCategory === "bank") {
+          ledgers.set(l.accountName, { parent: "Bank Accounts" });
+        } else if (l.ledgerCategory === "vendor") {
+          ledgers.set(l.accountName, {
+            parent: "Sundry Creditors",
+            isBillWiseOn: true,
+            gstin: v.vendorGstin,
+          });
+        } else {
+          ledgers.set(l.accountName, { parent: "Indirect Expenses", isCostCentresOn: true });
+        }
+      }
+    });
+  });
+
+  const costCentreXml = Array.from(costCentres)
+    .map(
+      (cc) => `          <COSTCENTRE NAME="${escapeXml(cc)}" ACTION="Create">
+            <NAME>${escapeXml(cc)}</NAME>
+            <CATEGORY>Primary Cost Category</CATEGORY>
+          </COSTCENTRE>`,
+    )
+    .join("\n");
+
+  const ledgerXml = Array.from(ledgers.entries())
+    .map(([name, meta]) => {
+      const extras = [
+        meta.isCostCentresOn ? `            <ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>` : "",
+        meta.isBillWiseOn ? `            <ISBILLWISEON>Yes</ISBILLWISEON>` : "",
+        meta.gstin ? `            <PARTYGSTIN>${escapeXml(meta.gstin)}</PARTYGSTIN>` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      return `          <LEDGER NAME="${escapeXml(name)}" ACTION="Create">
+            <NAME>${escapeXml(name)}</NAME>
+            <PARENT>${escapeXml(meta.parent)}</PARENT>${extras ? `\n${extras}` : ""}
+          </LEDGER>`;
+    })
+    .join("\n");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>${escapeXml(companyName)}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+${[costCentreXml, ledgerXml].filter(Boolean).join("\n")}
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+/**
  * Generates Tally Prime / Tally.ERP 9 XML import batch.
  */
-export function generateTallyXml(vouchers: GlVoucher[]): string {
+export function generateTallyXml(vouchers: GlVoucher[], config?: Partial<TallyExportConfig>): string {
+  const companyName = config?.companyName?.trim() || DEFAULT_TALLY_CONFIG.companyName;
+  const useEduDates = !!config?.eduModeDates;
+
   const voucherXmls = vouchers.map((v) => {
-    const tallyDate = v.date.replace(/-/g, ""); // YYYYMMDD
+    const effectiveDate = useEduDates ? clampToTallyEduDate(v.date) : v.date;
+    const tallyDate = effectiveDate.replace(/-/g, ""); // YYYYMMDD
     const tallyLines = v.lines.map((l) => {
       const isDebit = l.type === "DEBIT";
+      const signedAmount = (isDebit ? -Math.abs(l.amount) : Math.abs(l.amount)).toFixed(2);
+
+      const costCentreXml =
+        l.costCenter && (l.ledgerCategory === "expense" || l.ledgerCategory === "asset")
+          ? `\n          <CATEGORYALLOCATIONS.LIST>
+            <CATEGORY>Primary Cost Category</CATEGORY>
+            <COSTCENTREALLOCATIONS.LIST>
+              <NAME>${escapeXml(l.costCenter)}</NAME>
+              <AMOUNT>${signedAmount}</AMOUNT>
+            </COSTCENTREALLOCATIONS.LIST>
+          </CATEGORYALLOCATIONS.LIST>`
+          : "";
+
+      const billAllocXml =
+        l.billRef && l.ledgerCategory === "vendor"
+          ? `\n          <BILLALLOCATIONS.LIST>
+            <NAME>${escapeXml(l.billRef)}</NAME>
+            <BILLTYPE>New Ref</BILLTYPE>
+            <AMOUNT>${signedAmount}</AMOUNT>
+          </BILLALLOCATIONS.LIST>`
+          : "";
+
       return `        <ALLLEDGERENTRIES.LIST>
           <LEDGERNAME>${escapeXml(l.accountName)}</LEDGERNAME>
           <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
-          <AMOUNT>${isDebit ? -Math.abs(l.amount) : Math.abs(l.amount)}</AMOUNT>
-          <COSTCENTRENAME>${escapeXml(l.costCenter)}</COSTCENTRENAME>
-          <NARRATION>${escapeXml(l.narration)}</NARRATION>
+          <AMOUNT>${signedAmount}</AMOUNT>
+          <NARRATION>${escapeXml(l.narration)}</NARRATION>${costCentreXml}${billAllocXml}
         </ALLLEDGERENTRIES.LIST>`;
     }).join("\n");
 
-    return `      <VOUCHER VCHTYPE="${v.voucherType}" ACTION="Create" OBJVIEW="Accounting Voucher View">
+    return `      <VOUCHER REMOTEID="${escapeXml(v.remoteId || `AMC-${v.voucherNumber}`)}" VCHTYPE="${v.voucherType}" ACTION="Create" OBJVIEW="Accounting Voucher View">
         <DATE>${tallyDate}</DATE>
         <VOUCHERTYPENAME>${v.voucherType}</VOUCHERTYPENAME>
-        <VOUCHERNUMBER>${v.voucherNumber}</VOUCHERNUMBER>
-        <REFERENCE>${v.invoiceNumber}</REFERENCE>
-        <NARRATION>AMC Procurement Handoff: PO ${v.poNumber}, Inv ${v.invoiceNumber}, Vendor: ${escapeXml(v.vendorName)}</NARRATION>
+        <VOUCHERNUMBER>${escapeXml(v.voucherNumber)}</VOUCHERNUMBER>
+        <REFERENCE>${escapeXml(v.invoiceNumber)}</REFERENCE>
+        <NARRATION>AMC Procurement Handoff: PO ${escapeXml(v.poNumber)}, Inv ${escapeXml(v.invoiceNumber)}, Vendor: ${escapeXml(v.vendorName)}</NARRATION>
 ${tallyLines}
       </VOUCHER>`;
   }).join("\n");
@@ -245,7 +403,7 @@ ${tallyLines}
       <REQUESTDESC>
         <REPORTNAME>Vouchers</REPORTNAME>
         <STATICVARIABLES>
-          <SVCURRENTCOMPANY>AMC Group of Institutions</SVCURRENTCOMPANY>
+          <SVCURRENTCOMPANY>${escapeXml(companyName)}</SVCURRENTCOMPANY>
         </STATICVARIABLES>
       </REQUESTDESC>
       <REQUESTDATA>
