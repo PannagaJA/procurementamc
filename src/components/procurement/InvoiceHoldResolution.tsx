@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
 import { useToast } from "@/hooks/use-toast";
 import { workingDaysSince } from "@/lib/procurement/turnaround";
 import {
@@ -78,6 +79,7 @@ export function InvoiceHoldResolution({
 }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+  const [confirmRecheckOpen, setConfirmRecheckOpen] = useState(false);
   const [mode, setMode] = useState<Mode>(null);
   const [reason, setReason] = useState("");
   const [payable, setPayable] = useState<number | "">("");
@@ -186,7 +188,7 @@ export function InvoiceHoldResolution({
                 size="sm"
                 variant="outline"
                 disabled={busy}
-                onClick={recheck}
+                onClick={() => setConfirmRecheckOpen(true)}
                 className="gap-1"
               >
                 <RefreshCw className="w-3.5 h-3.5" /> Re-check match
@@ -458,6 +460,19 @@ export function InvoiceHoldResolution({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmActionDialog
+        open={confirmRecheckOpen}
+        onOpenChange={setConfirmRecheckOpen}
+        title="Confirm Re-check Three-Way Match"
+        description={`Re-run Three-Way Match for invoice ${inv.invoice_number} against the latest PO and accepted GRNs?`}
+        confirmLabel="Re-check Match"
+        loading={busy}
+        onConfirm={async () => {
+          setConfirmRecheckOpen(false);
+          await recheck();
+        }}
+      />
     </div>
   );
 }

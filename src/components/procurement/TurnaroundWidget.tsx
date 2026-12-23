@@ -57,7 +57,7 @@ export function TurnaroundWidget() {
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
             Open items against their target: requisitions 2 days, quotations 7 (or the RFQ
-            deadline), orders 1, goods inspection 2, invoices 5 (3 when on hold). Working days.
+            deadline), orders 1 (2 for EVP), goods inspection 2, invoices 5 (3 when on hold). Working days.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0 lg:self-center">
