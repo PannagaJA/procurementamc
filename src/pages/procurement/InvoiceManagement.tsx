@@ -1270,6 +1270,7 @@ export default function InvoiceManagement() {
           open={glModalOpen}
           onOpenChange={setGlModalOpen}
           invoices={invoices}
+          onInvoicesUpdated={loadData}
         />
       </div>
     </Layout>

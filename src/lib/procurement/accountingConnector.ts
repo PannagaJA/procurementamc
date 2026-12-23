@@ -521,3 +521,152 @@ function escapeXml(unsafe: string): string {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 }
+
+export interface ParsedTallyPayment {
+  invoiceNumber: string;
+  amount: number;
+  paidAt: string;
+  externalRef: string;
+  paymentMode: string;
+  tallyVoucherNo: string;
+}
+
+function parseTallyYyyymmdd(raw: string): string {
+  const clean = (raw || "").replace(/[^0-9]/g, "");
+  if (clean.length === 8) {
+    return `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}`;
+  }
+  return new Date().toISOString().split("T")[0];
+}
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+/**
+ * Parses TallyPrime Payment Vouchers from an exported Day Book XML or Payment Register CSV.
+ */
+export function parseTallyPaymentImport(content: string, fileName = ""): ParsedTallyPayment[] {
+  const trimmed = (content || "").trim();
+  if (!trimmed) return [];
+
+  const isXml = fileName.toLowerCase().endsWith(".xml") || trimmed.startsWith("<");
+  if (isXml && typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(trimmed, "application/xml");
+    const vouchers = Array.from(doc.getElementsByTagName("VOUCHER"));
+    const results: ParsedTallyPayment[] = [];
+
+    for (const v of vouchers) {
+      const vType = (
+        v.getElementsByTagName("VOUCHERTYPENAME")[0]?.textContent ||
+        v.getAttribute("VCHTYPE") ||
+        ""
+      ).toLowerCase();
+      if (vType && !vType.includes("payment")) continue;
+
+      const rawDate = v.getElementsByTagName("DATE")[0]?.textContent || "";
+      const vchNo = v.getElementsByTagName("VOUCHERNUMBER")[0]?.textContent?.trim() || "";
+      const ref = v.getElementsByTagName("REFERENCE")[0]?.textContent?.trim() || "";
+      const narration = v.getElementsByTagName("NARRATION")[0]?.textContent?.trim() || "";
+
+      // Collect bill references from BILLALLOCATIONS.LIST
+      const billNames = Array.from(v.getElementsByTagName("BILLALLOCATIONS.LIST"))
+        .map((b) => b.getElementsByTagName("NAME")[0]?.textContent?.trim() || "")
+        .filter(Boolean);
+
+      // Extract amount from ledger entries (take largest positive credit/bank amount)
+      const amounts = Array.from(v.getElementsByTagName("ALLLEDGERENTRIES.LIST"))
+        .map((le) => Math.abs(Number(le.getElementsByTagName("AMOUNT")[0]?.textContent || 0)))
+        .filter((n) => !Number.isNaN(n) && n > 0);
+      const amount = amounts.length > 0 ? Math.max(...amounts) : 0;
+
+      // Extract UTR / instrument ref
+      const instrumentNo =
+        v.getElementsByTagName("INSTRUMENTNUMBER")[0]?.textContent?.trim() ||
+        narration.match(/(?:UTR|Ref|CHQ)[:\s-]*([A-Z0-9-]+)/i)?.[1] ||
+        (vchNo ? `TALLY-PMT-${vchNo}` : "TALLY-IMPORT");
+
+      const candidateInvoices = billNames.length > 0 ? billNames : ref ? [ref] : [];
+      if (candidateInvoices.length === 0) {
+        const invMatch = narration.match(/\b(INV[-/A-Z0-9]+)\b/i);
+        if (invMatch) candidateInvoices.push(invMatch[1]);
+      }
+
+      for (const invNo of candidateInvoices) {
+        results.push({
+          invoiceNumber: invNo,
+          amount,
+          paidAt: parseTallyYyyymmdd(rawDate),
+          externalRef: instrumentNo,
+          paymentMode: "bank_transfer",
+          tallyVoucherNo: vchNo || ref || invNo,
+        });
+      }
+    }
+    return results;
+  }
+
+  // CSV fallback (Tally Payment Register CSV)
+  const lines = trimmed.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+
+  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const findCol = (candidates: string[]) => headers.findIndex((h) => candidates.some((c) => h.includes(c)));
+
+  const invIdx = findCol(["invoice", "billref", "reference", "ref"]);
+  const amtIdx = findCol(["amount", "credit", "debit", "paid"]);
+  const dateIdx = findCol(["date", "paidat"]);
+  const utrIdx = findCol(["utr", "externalref", "instrument", "cheque", "narration"]);
+  const vchIdx = findCol(["voucherno", "vchno", "voucher"]);
+  const modeIdx = findCol(["mode", "paymentmode"]);
+
+  if (invIdx === -1) return [];
+
+  const results: ParsedTallyPayment[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvLine(lines[i]);
+    const invNo = (cols[invIdx] || "").trim();
+    if (!invNo) continue;
+
+    const rawAmt = amtIdx >= 0 ? Number((cols[amtIdx] || "").replace(/[^0-9.-]/g, "")) : 0;
+    const rawDate = dateIdx >= 0 ? (cols[dateIdx] || "").trim() : "";
+    const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : /^\d{8}$/.test(rawDate)
+        ? parseTallyYyyymmdd(rawDate)
+        : new Date().toISOString().split("T")[0];
+
+    const vchNo = vchIdx >= 0 ? (cols[vchIdx] || "").trim() : "";
+    const utr = utrIdx >= 0 ? (cols[utrIdx] || "").trim() : "";
+
+    results.push({
+      invoiceNumber: invNo,
+      amount: Math.abs(rawAmt || 0),
+      paidAt: parsedDate,
+      externalRef: utr || (vchNo ? `TALLY-PMT-${vchNo}` : "TALLY-IMPORT"),
+      paymentMode: modeIdx >= 0 && cols[modeIdx] ? cols[modeIdx].toLowerCase() : "bank_transfer",
+      tallyVoucherNo: vchNo || invNo,
+    });
+  }
+  return results;
+}

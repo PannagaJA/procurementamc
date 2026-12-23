@@ -36,10 +36,13 @@ import {
   generateTallyMastersXml,
   generateSapCsv,
   generateGenericGlCsv,
+  parseTallyPaymentImport,
   DEFAULT_TALLY_CONFIG,
   type GlVoucher,
   type TallyExportConfig,
+  type ParsedTallyPayment,
 } from "@/lib/procurement/accountingConnector";
+import { reconcileTallyPayments } from "@/lib/procurement/invoice.functions";
 import {
   Download,
   Send,
@@ -50,12 +53,14 @@ import {
   Settings2,
   Layers,
   RotateCcw,
+  Upload,
 } from "lucide-react";
 
 interface GlAccountingModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   invoices: any[];
+  onInvoicesUpdated?: () => void | Promise<void>;
 }
 
 type ExportFormat = "tally_xml" | "sap_csv" | "generic_csv" | "webhook_json";
@@ -98,8 +103,9 @@ function downloadFile(content: string, mimeType: string, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccountingModalProps) {
+export function GlAccountingModal({ open, onOpenChange, invoices, onInvoicesUpdated }: GlAccountingModalProps) {
   const { toast } = useToast();
+  const [activeTab, setActiveTab] = useState<"export" | "import_payments">("export");
   const [targetFormat, setTargetFormat] = useState<ExportFormat>("tally_xml");
   const [datePreset, setDatePreset] = useState<DatePreset>("last_6_months");
   const [customFrom, setCustomFrom] = useState<string>(() => getPresetDates("last_6_months").from);
@@ -110,6 +116,59 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
   const [transmitting, setTransmitting] = useState(false);
   const [webhookResponse, setWebhookResponse] = useState<any | null>(null);
   const [showWebhookConfirm, setShowWebhookConfirm] = useState(false);
+
+  // Tally -> App Payment Import state
+  const [importFileName, setImportFileName] = useState<string>("");
+  const [parsedTallyPayments, setParsedTallyPayments] = useState<ParsedTallyPayment[]>([]);
+  const [importingPayments, setImportingPayments] = useState(false);
+  const [importResult, setImportResult] = useState<{
+    updated: Array<{ invoiceNumber: string; amount: number; externalRef: string }>;
+    skipped: Array<{ invoiceNumber: string; reason: string }>;
+    notFound: string[];
+  } | null>(null);
+
+  const handleTallyPaymentFile = async (file?: File | null) => {
+    if (!file) return;
+    const text = await file.text();
+    const parsed = parseTallyPaymentImport(text, file.name);
+    setImportFileName(file.name);
+    setParsedTallyPayments(parsed);
+    setImportResult(null);
+    if (parsed.length === 0) {
+      toast({
+        title: "No Payment Vouchers Found",
+        description: "Ensure the file is a TallyPrime Day Book XML (Payment vouchers) or CSV with an Invoice/Reference column.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleApplyTallyPayments = async () => {
+    if (parsedTallyPayments.length === 0) return;
+    setImportingPayments(true);
+    try {
+      const res = await reconcileTallyPayments({ data: { payments: parsedTallyPayments } });
+      if (!res.ok) {
+        toast({ title: "Import Failed", description: res.error || "Could not reconcile payments.", variant: "destructive" });
+        return;
+      }
+      setImportResult({ updated: res.updated, skipped: res.skipped, notFound: res.notFound });
+      if (res.updated.length > 0) {
+        markAsExported(
+          res.updated.map((u) => `PMT-${u.invoiceNumber.replace(/[^a-zA-Z0-9]/g, "")}`),
+        );
+        await onInvoicesUpdated?.();
+      }
+      toast({
+        title: "Tally Payment Reconciliation Complete",
+        description: `${res.updated.length} marked paid, ${res.skipped.length} skipped, ${res.notFound.length} not found.`,
+      });
+    } catch (err: any) {
+      toast({ title: "Import Error", description: err?.message || "Unexpected error during Tally import.", variant: "destructive" });
+    } finally {
+      setImportingPayments(false);
+    }
+  };
 
   const [tallyConfig, setTallyConfig] = useState<TallyExportConfig>(() => {
     try {
@@ -177,14 +236,24 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
     return getPresetDates(datePreset);
   }, [datePreset, customFrom, customTo]);
 
-  const filteredVouchers = useMemo(() => {
+  const dateFilteredVouchers = useMemo(() => {
     return allVouchers.filter((v) => {
       if (effectiveRange.from && v.date < effectiveRange.from) return false;
       if (effectiveRange.to && v.date > effectiveRange.to) return false;
+      return true;
+    });
+  }, [allVouchers, effectiveRange]);
+
+  const exportedInRangeCount = useMemo(() => {
+    return dateFilteredVouchers.filter((v) => exportedVoucherNums.includes(v.voucherNumber)).length;
+  }, [dateFilteredVouchers, exportedVoucherNums]);
+
+  const filteredVouchers = useMemo(() => {
+    return dateFilteredVouchers.filter((v) => {
       if (skipAlreadyExported && exportedVoucherNums.includes(v.voucherNumber)) return false;
       return true;
     });
-  }, [allVouchers, effectiveRange, skipAlreadyExported, exportedVoucherNums]);
+  }, [dateFilteredVouchers, skipAlreadyExported, exportedVoucherNums]);
 
   // Selected vouchers (if none checked explicitly, all filteredVouchers are active)
   const activeVouchers = useMemo(() => {
@@ -306,11 +375,150 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
             <div>
               <DialogTitle className="text-xl">General Ledger (Tally / SAP / ERP) Accounting Connector</DialogTitle>
               <DialogDescription>
-                Export approved &amp; paid invoices (including 6-month batches) into TallyPrime or institutional ERP ledgers.
+                Export approved &amp; paid invoices to TallyPrime, or import Tally Payment Vouchers to update paid status.
               </DialogDescription>
             </div>
           </div>
         </DialogHeader>
+
+        {/* Mode Switcher: Export to Tally vs Import Payments from Tally */}
+        <div className="flex items-center gap-2 border-b pb-3">
+          <Button
+            type="button"
+            variant={activeTab === "export" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setActiveTab("export")}
+            className={`gap-1.5 text-xs ${activeTab === "export" ? "bg-[#0B1437] text-white" : ""}`}
+          >
+            <Download className="w-3.5 h-3.5" /> Export to Tally / ERP
+          </Button>
+          <Button
+            type="button"
+            variant={activeTab === "import_payments" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setActiveTab("import_payments")}
+            className={`gap-1.5 text-xs ${activeTab === "import_payments" ? "bg-[#0B1437] text-white" : ""}`}
+          >
+            <Upload className="w-3.5 h-3.5" /> Import Payments from Tally
+          </Button>
+        </div>
+
+        {activeTab === "import_payments" ? (
+          <>
+            <div className="space-y-4 py-2">
+              <div className="p-4 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                      Upload TallyPrime Day Book (XML) or Payment Register (CSV)
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      In TallyPrime: press <strong>Alt + E</strong> (Export) on Day Book / Payment Register in XML or CSV format, then upload here to mark matching approved invoices as <strong>Paid</strong>.
+                    </p>
+                  </div>
+                  <label className="cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".xml,.csv,text/xml,application/xml,text/csv"
+                      className="hidden"
+                      onChange={(e) => handleTallyPaymentFile(e.target.files?.[0])}
+                    />
+                    <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#0B1437] hover:bg-[#111f54] text-white text-xs font-medium">
+                      <Upload className="w-3.5 h-3.5" /> Choose Tally File
+                    </span>
+                  </label>
+                </div>
+                {importFileName && (
+                  <div className="text-xs font-mono text-indigo-700 dark:text-indigo-300">
+                    Loaded: {importFileName} ({parsedTallyPayments.length} payment {parsedTallyPayments.length === 1 ? "entry" : "entries"} found)
+                  </div>
+                )}
+              </div>
+
+              {parsedTallyPayments.length > 0 && (
+                <div className="border rounded-lg overflow-x-auto max-h-60">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-100 dark:bg-slate-900 border-b sticky top-0">
+                      <tr>
+                        <th className="p-2.5 font-semibold">Invoice Ref</th>
+                        <th className="p-2.5 font-semibold">Tally Vch No.</th>
+                        <th className="p-2.5 font-semibold">Paid Date</th>
+                        <th className="p-2.5 font-semibold">UTR / Ref</th>
+                        <th className="p-2.5 font-semibold text-right">Amount (₹)</th>
+                        <th className="p-2.5 text-center">App Match</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {parsedTallyPayments.map((p, idx) => {
+                        const matched = (invoices || []).find(
+                          (inv) =>
+                            (inv.invoice_number || "").toLowerCase().trim() ===
+                            p.invoiceNumber.toLowerCase().trim(),
+                        );
+                        return (
+                          <tr key={`${p.invoiceNumber}-${idx}`}>
+                            <td className="p-2.5 font-mono font-bold">{p.invoiceNumber}</td>
+                            <td className="p-2.5 font-mono">{p.tallyVoucherNo}</td>
+                            <td className="p-2.5">{p.paidAt}</td>
+                            <td className="p-2.5 font-mono text-slate-600 dark:text-slate-400">{p.externalRef}</td>
+                            <td className="p-2.5 text-right font-mono font-bold">
+                              {p.amount > 0 ? `₹${p.amount.toLocaleString("en-IN")}` : "Auto"}
+                            </td>
+                            <td className="p-2.5 text-center">
+                              {!matched ? (
+                                <Badge variant="destructive" className="text-[10px]">Not Found</Badge>
+                              ) : matched.match_status === "paid" ? (
+                                <Badge variant="secondary" className="text-[10px]">Already Paid</Badge>
+                              ) : matched.match_status === "approved" ? (
+                                <Badge className="bg-emerald-600 text-white text-[10px]">Ready to Mark Paid</Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px]">{matched.match_status}</Badge>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {importResult && (
+                <div className="p-3.5 rounded-lg border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 dark:border-emerald-800 text-xs space-y-1">
+                  <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Reconciliation Summary: {importResult.updated.length} marked paid, {importResult.skipped.length} skipped, {importResult.notFound.length} not found
+                  </div>
+                  {importResult.skipped.map((s, i) => (
+                    <div key={i} className="text-slate-600 dark:text-slate-400">
+                      • {s.invoiceNumber}: {s.reason}
+                    </div>
+                  ))}
+                  {importResult.notFound.length > 0 && (
+                    <div className="text-amber-700 dark:text-amber-400">
+                      • Not found in app: {importResult.notFound.join(", ")}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-between">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Close
+              </Button>
+              <Button
+                onClick={handleApplyTallyPayments}
+                disabled={importingPayments || parsedTallyPayments.length === 0}
+                className="bg-[#0B1437] hover:bg-[#111f54] text-white gap-1.5 text-xs"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {importingPayments ? "Updating Invoices..." : "Mark Matched Invoices as Paid"}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
 
         <div className="space-y-4 py-2">
           {/* Format Selection & Double-Entry Check */}
@@ -364,9 +572,9 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
                     checked={skipAlreadyExported}
                     onCheckedChange={(checked) => setSkipAlreadyExported(!!checked)}
                   />
-                  Skip already exported ({exportedVoucherNums.length})
+                  Skip already exported ({exportedInRangeCount})
                 </label>
-                {exportedVoucherNums.length > 0 && (
+                {exportedInRangeCount > 0 && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -536,7 +744,7 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
                     <th className="p-2.5 font-semibold">Cost Center</th>
                     <th className="p-2.5 font-semibold text-right">Amount (₹)</th>
                     <th className="p-2.5 font-semibold">Asset Tags</th>
-                    <th className="p-2.5 text-center">Status</th>
+                    <th className="p-2.5 font-semibold">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -578,15 +786,23 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
                               <span className="text-slate-400 text-[10px]">Expense (Consumable)</span>
                             )}
                           </td>
-                          <td className="p-2.5 text-center">
-                            <div className="flex items-center justify-center gap-1">
-                              <Badge variant="secondary" className="text-[10px]">
+                          <td className="p-2.5">
+                            <div className="flex items-center justify-start gap-1.5 min-w-[148px]">
+                              <Badge
+                                className={`text-[10px] ${
+                                  v.voucherType === "Payment"
+                                    ? "bg-emerald-600 hover:bg-emerald-600 text-white"
+                                    : "bg-slate-700 hover:bg-slate-700 text-white"
+                                }`}
+                              >
                                 {v.voucherType.toUpperCase()}
                               </Badge>
-                              {isExported && (
+                              {isExported ? (
                                 <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px]">
                                   Exported
                                 </Badge>
+                              ) : (
+                                <span className="inline-block w-[60px]" aria-hidden="true" />
                               )}
                             </div>
                           </td>
@@ -633,10 +849,9 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
 
             {targetFormat === "tally_xml" && (
               <Button
-                variant="outline"
                 onClick={handleDownloadMasters}
                 disabled={activeVouchers.length === 0}
-                className="gap-1.5 text-xs border-indigo-300 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300"
+                className="bg-[#0B1437] hover:bg-[#111f54] text-white gap-1.5 text-xs shadow-sm"
               >
                 <Layers className="w-3.5 h-3.5" /> 1. Export Masters XML
               </Button>
@@ -652,6 +867,8 @@ export function GlAccountingModal({ open, onOpenChange, invoices }: GlAccounting
             </Button>
           </div>
         </DialogFooter>
+          </>
+        )}
       </DialogContent>
 
       <AlertDialog open={showWebhookConfirm} onOpenChange={setShowWebhookConfirm}>
