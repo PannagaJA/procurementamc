@@ -1111,3 +1111,152 @@ export const decideDeviation = createServerFn({ method: "POST" })
     );
     return { ok: true as const };
   });
+
+export interface TallyPaymentSyncItem {
+  invoiceNumber: string;
+  amount?: number;
+  paidAt?: string;
+  externalRef?: string;
+  paymentMode?: string;
+  tallyVoucherNo?: string;
+}
+
+export const reconcileTallyPayments = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { payments: TallyPaymentSyncItem[] }) => input)
+  .handler(async ({ data, context }) => {
+    const db = context.supabase as any;
+    const { getCallerRoles } = await import("@/server/procurement/roles");
+    const { ForbiddenError } = await import("@/server/procurement/errors");
+
+    const roles = await getCallerRoles(db, context.userId);
+    const held = roles.map((r) => r.role);
+
+    if (
+      !held.includes("admin") &&
+      !held.includes("director_admin_finance") &&
+      !held.includes("finance")
+    ) {
+      throw new ForbiddenError(
+        `Importing Tally payments requires Finance role authorization. You hold: ${held.join(", ") || "none"}.`,
+      );
+    }
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: allInvoices, error: fetchErr } = await supabaseAdmin
+      .from("invoices")
+      .select("id, invoice_number, po_id, match_status, invoice_amount, approved_amount");
+
+    if (fetchErr) return { ok: false as const, error: fetchErr.message };
+
+    const invByNorm = new Map<string, any>();
+    for (const inv of allInvoices ?? []) {
+      invByNorm.set(normalizeInvoiceNumber(inv.invoice_number), inv);
+    }
+
+    const updated: Array<{ invoiceNumber: string; amount: number; externalRef: string }> = [];
+    const skipped: Array<{ invoiceNumber: string; reason: string }> = [];
+    const notFound: string[] = [];
+
+    for (const item of data.payments ?? []) {
+      const norm = normalizeInvoiceNumber(item.invoiceNumber || "");
+      if (!norm) continue;
+
+      const inv = invByNorm.get(norm);
+      if (!inv) {
+        notFound.push(item.invoiceNumber);
+        continue;
+      }
+
+      if (inv.match_status === "paid") {
+        skipped.push({ invoiceNumber: inv.invoice_number, reason: "Already marked paid" });
+        continue;
+      }
+
+      if (inv.match_status !== "approved") {
+        skipped.push({
+          invoiceNumber: inv.invoice_number,
+          reason: `Invoice status is "${inv.match_status}" (must be approved first)`,
+        });
+        continue;
+      }
+
+      const payable = committed(inv);
+      const importAmount = Number(item.amount) > 0 ? Number(item.amount) : payable;
+      if (Math.abs(importAmount - payable) > 1) {
+        skipped.push({
+          invoiceNumber: inv.invoice_number,
+          reason: `Amount mismatch (Tally: ₹${importAmount.toLocaleString("en-IN")} vs App: ₹${payable.toLocaleString("en-IN")})`,
+        });
+        continue;
+      }
+
+      const { data: existingPayment } = await supabaseAdmin
+        .from("payments")
+        .select("id")
+        .eq("invoice_id", inv.id)
+        .limit(1);
+
+      if (existingPayment && existingPayment.length > 0) {
+        skipped.push({ invoiceNumber: inv.invoice_number, reason: "Payment already recorded" });
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      const paidAtIso =
+        item.paidAt && /^\d{4}-\d{2}-\d{2}/.test(item.paidAt)
+          ? `${item.paidAt.slice(0, 10)}T12:00:00.000Z`
+          : now;
+
+      const { data: claimed, error: claimErr } = await supabaseAdmin
+        .from("invoices")
+        .update({ match_status: "paid", updated_at: now })
+        .eq("id", inv.id)
+        .eq("match_status", "approved")
+        .select("id")
+        .maybeSingle();
+
+      if (claimErr || !claimed) {
+        skipped.push({ invoiceNumber: inv.invoice_number, reason: "Could not claim invoice" });
+        continue;
+      }
+
+      const extRef = item.externalRef?.trim() || `TALLY-${item.tallyVoucherNo || inv.invoice_number}`;
+      const { error: payErr } = await supabaseAdmin.from("payments").insert({
+        invoice_id: inv.id,
+        po_id: inv.po_id,
+        amount: importAmount,
+        paid_at: paidAtIso,
+        payment_mode: item.paymentMode || "bank_transfer",
+        payment_terms_ref: `Imported from TallyPrime (Vch: ${item.tallyVoucherNo || extRef})`,
+        external_ref: extRef,
+        paid_by: context.userId,
+      });
+
+      if (payErr) {
+        await supabaseAdmin
+          .from("invoices")
+          .update({ match_status: "approved", updated_at: new Date().toISOString() })
+          .eq("id", inv.id);
+        skipped.push({ invoiceNumber: inv.invoice_number, reason: payErr.message });
+        continue;
+      }
+
+      await logEvent(supabaseAdmin, inv.id, "paid", {
+        from: "approved",
+        to: "paid",
+        amount: importAmount,
+        notes: `Reconciled from TallyPrime Payment Register (Ref: ${extRef})`,
+        actor: context.userId,
+      });
+
+      inv.match_status = "paid";
+      updated.push({
+        invoiceNumber: inv.invoice_number,
+        amount: importAmount,
+        externalRef: extRef,
+      });
+    }
+
+    return { ok: true as const, updated, skipped, notFound };
+  });
