@@ -1,3 +1,4 @@
+import jsPDF from "jspdf";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,6 +12,118 @@ import {
   ShieldAlert,
   Truck,
 } from "lucide-react";
+
+const TERMS_SECTIONS = [
+  {
+    title: "1. Vendor Empanelment & Mandatory Documents (SOP 8.2)",
+    subtitle:
+      "Vendors must submit verified statutory and banking records prior to EVP empanelment approval (valid for 1 year).",
+    items: [
+      "Statutory Registrations: Valid 15-character GSTIN certificate and PAN card copy.",
+      "Banking Details: Bank name, account number, IFSC code, and cancelled cheque / mandate form for NEFT/RTGS.",
+      "Official Contact: Authorized contact person, official email ID, and active 10-digit WhatsApp/mobile number for RFQ & PO dispatch.",
+      "Registered Address & Scope: Complete registered business address and product/service categories supplied.",
+    ],
+  },
+  {
+    title: "2. Request for Quotation (RFQ) & Bidding Terms (SOP 8.4)",
+    subtitle: "Competitive bidding rules governing all institutional RFQ invitations.",
+    items: [
+      "Strict Submission Deadline: Quotations must be submitted through your unique vendor portal link before the stated RFQ deadline. Late submissions are automatically blocked by the system.",
+      "Itemized & Transparent Pricing: Vendors must quote unit prices, applicable GST/tax amounts, delivery timeline (in days), and warranty/support terms.",
+      "Quotation Validity: Submitted quotations must remain valid for a minimum of 30 days past the RFQ response deadline.",
+      "Confidentiality: Vendor portal links contain an isolated security token and must not be forwarded or shared.",
+    ],
+  },
+  {
+    title: "3. Purchase Orders, Delivery & GRN Inspection (SOP 8.5 - 8.6)",
+    subtitle: "Rules for order fulfillment, gate entry, and technical acceptance.",
+    items: [
+      "Authorized PO Only: No supplies or services should be delivered without an official, approved Purchase Order (PO) issued by the Procurement Cell.",
+      "Delivery Challan (DC) & GRN: All physical deliveries must report to Central Stores with a valid Delivery Challan referencing the PO number. Quantities exceeding the PO ordered quantity will be rejected.",
+      "Technical Verification: Goods are subject to quality and technical inspection by the concerned HOD/Department before GRN acceptance. For Services/AMC, a signed Completion Certificate is required.",
+    ],
+  },
+  {
+    title: "4. Invoicing, Three-Way Match & Payment Terms (SOP 8.7)",
+    subtitle: "Financial settlement is strictly governed by automated Three-Way Matching.",
+    items: [
+      "Three-Way Match Gate: Invoices are released for payment only when the Purchase Order (PO), Accepted GRN (or Service Completion Certificate), and Vendor Tax Invoice match.",
+      "Short Delivery / Discrepancies: Any over-billing beyond accepted GRN quantities or PO rates places the invoice on hold; only verified payable amounts (less documented deductions) will be disbursed via NEFT/RTGS.",
+    ],
+  },
+  {
+    title: "5. Vendor Performance Rating & Debarment Policy (Annexure 4)",
+    subtitle: "Ongoing vendor compliance and grounds for suspension or blacklisting.",
+    items: [
+      "6-Pillar Annual Scorecard: Vendors are evaluated across Quality, Delivery Timeliness, Price Competitiveness, After-Sales Service, Safety, and Commercial Compliance.",
+      "Debarment Clause: Scoring below 40%, supplying substandard/counterfeit goods, repeated delivery defaults, or failing to respond to solicited RFQs may result in formal debarment/blacklisting by Executive Authority.",
+    ],
+  },
+];
+
+function downloadVendorTermsPdf() {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 15;
+  const maxWidth = pageWidth - margin * 2;
+  let y = 18;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > pageHeight - 16) {
+      doc.addPage();
+      y = 18;
+    }
+  };
+
+  // Header Banner
+  doc.setFillColor(11, 20, 55);
+  doc.rect(0, 0, pageWidth, 30, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(14);
+  doc.text("AMC ENGINEERING COLLEGE · PROCUREMENT CELL", margin, 12);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.text("Vendor Terms, Conditions & Mandatory Documentation (Ref: P2P SOP-V2)", margin, 20);
+  doc.setFontSize(8.5);
+  doc.setTextColor(203, 213, 225);
+  doc.text("18th K.M. Bannerghatta Main Road, Bengaluru - 560083", margin, 25.5);
+
+  y = 40;
+
+  for (const section of TERMS_SECTIONS) {
+    ensureSpace(24);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11.5);
+    doc.setTextColor(15, 23, 42);
+    const titleLines = doc.splitTextToSize(section.title, maxWidth);
+    doc.text(titleLines, margin, y);
+    y += titleLines.length * 5.2;
+
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    const subLines = doc.splitTextToSize(section.subtitle, maxWidth);
+    doc.text(subLines, margin, y);
+    y += subLines.length * 4.5 + 2;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 41, 59);
+    for (const item of section.items) {
+      const bulletLines = doc.splitTextToSize(`•  ${item}`, maxWidth - 3);
+      ensureSpace(bulletLines.length * 4.6 + 2);
+      doc.text(bulletLines, margin + 2, y);
+      y += bulletLines.length * 4.6 + 2;
+    }
+
+    y += 4;
+  }
+
+  doc.save("AMC-Vendor-Terms-and-Conditions.pdf");
+}
 
 export default function VendorTerms() {
   return (
@@ -34,14 +147,14 @@ export default function VendorTerms() {
             </div>
           </div>
 
-          <a
-            href="/draft-p2p-sop-v2.pdf"
-            download="Draft P2P SOP-V2.pdf"
+          <Button
+            type="button"
+            onClick={downloadVendorTermsPdf}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#0B1437] hover:bg-[#111f54] text-white shadow-sm transition-colors"
           >
             <Download className="w-4 h-4 shrink-0" />
-            <span>Download P2P SOP (PDF)</span>
-          </a>
+            <span>Download Terms &amp; Conditions (PDF)</span>
+          </Button>
         </div>
       </header>
 
@@ -220,13 +333,7 @@ export default function VendorTerms() {
           </CardContent>
         </Card>
 
-        <div className="text-center text-xs text-slate-500 pt-2 pb-6">
-          <Button variant="link" asChild className="text-xs text-indigo-600">
-            <a href="/draft-p2p-sop-v2.pdf" download="Draft P2P SOP-V2.pdf">
-              Download Complete Draft P2P SOP-V2 Document (PDF)
-            </a>
-          </Button>
-        </div>
+        <div className="pb-6" />
       </main>
     </div>
   );

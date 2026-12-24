@@ -214,8 +214,8 @@ export async function notifyVendorEmpanelmentStatus(params: {
         gstNumber: vendor?.gst_number || undefined,
         panNumber: vendor?.pan_number || undefined,
         bankName: details.bank_name || undefined,
-        accountNumber: details.account_number || undefined,
-        ifscCode: details.ifsc || undefined,
+        accountNumber: details.account_no || details.account_number || undefined,
+        ifscCode: details.ifsc || details.ifsc_code || undefined,
       },
     });
   } catch (err) {

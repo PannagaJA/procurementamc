@@ -99,9 +99,8 @@ function vendorTermsFooter() {
     "",
   );
   const termsUrl = `${base}/vendor-terms`;
-  const sopUrl = `${base}/draft-p2p-sop-v2.pdf`;
   return `
-    <div style="margin-top: 24px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; color: #475569;">
+    <div style="margin-top: 24px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13px; line-height: 1.5; color: #475569;">
       <p style="margin: 0 0 6px; font-weight: 600; color: #0f172a;">
         Terms, Conditions &amp; Mandatory Vendor Documents
       </p>
@@ -111,10 +110,6 @@ function vendorTermsFooter() {
       <p style="margin: 0;">
         <a href="${termsUrl}" target="_blank" style="color: #2563eb; font-weight: 600; text-decoration: underline;">
           View Vendor Terms &amp; Required Documents
-        </a>
-        &nbsp;|&nbsp;
-        <a href="${sopUrl}" target="_blank" style="color: #2563eb; text-decoration: underline;">
-          Download P2P SOP (PDF)
         </a>
       </p>
     </div>
@@ -333,57 +328,54 @@ export async function sendVendorEmpanelmentEmail(params: {
   const isEmpanelled = params.status === "empanelled";
   const reg = params.registrationDetails;
 
+  const detailRow = (
+    label: string,
+    value: string | undefined,
+    opts?: { mono?: boolean; shaded?: boolean },
+  ) => `
+          <tr style="background: ${opts?.shaded ? "#f8fafc" : "#ffffff"};">
+            <td style="padding: 10px 12px; border: 1px solid #cbd5e1; font-weight: 600; font-size: 13px; color: #334155; width: 42%; vertical-align: top;">${label}</td>
+            <td style="padding: 10px 12px; border: 1px solid #cbd5e1; font-size: 14px; color: #0f172a; width: 58%; vertical-align: top; word-break: break-word; overflow-wrap: anywhere;${opts?.mono ? " font-family: 'Courier New', Courier, monospace; font-weight: 600;" : ""}">${escHtml(value)}</td>
+          </tr>`;
+
   const registrationTable =
     isEmpanelled && reg
       ? `
-      <p style="margin: 18px 0 8px; font-weight: 700; color: #0f172a;">Registered Vendor &amp; Bank Remittance Details (For Confirmation):</p>
-      <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 18px; border: 1px solid #cbd5e1;">
-        <tbody>
-          <tr style="background: #f8fafc;">
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600; width: 40%;">Vendor Legal Name</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(params.vendorName)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Contact Person Name</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.contactPerson)}</td>
-          </tr>
-          <tr style="background: #f8fafc;">
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Official Email Address</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(params.vendorEmail)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">WhatsApp / Mobile Number</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.phone)}</td>
-          </tr>
-          <tr style="background: #f8fafc;">
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Registered Office Address</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.registeredAddress)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">GSTIN Number</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.gstNumber)}</td>
-          </tr>
-          <tr style="background: #f8fafc;">
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">PAN Number</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.panNumber)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Bank Name</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">${escHtml(reg.bankName)}</td>
-          </tr>
-          <tr style="background: #f8fafc;">
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">Account Number</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.accountNumber)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-weight: 600;">IFSC Code</td>
-            <td style="padding: 8px 12px; border: 1px solid #cbd5e1; font-family: monospace;">${escHtml(reg.ifscCode)}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p style="font-size: 12px; color: #475569; margin: 0 0 12px;">
-        Please reply to this email if any of the above statutory or bank remittance details require correction.
-      </p>
+      <div style="margin: 20px 0 18px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+        <div style="background: #0B1437; color: #ffffff; padding: 12px 14px; text-align: center;">
+          <div style="font-size: 12px; letter-spacing: 0.6px; text-transform: uppercase; color: #cbd5e1;">AMC Engineering College &middot; Procurement Cell</div>
+          <div style="font-size: 15px; font-weight: 700; margin-top: 2px;">Vendor Empanelment Confirmation Sheet</div>
+        </div>
+
+        <table role="presentation" style="width: 100%; border-collapse: collapse; table-layout: fixed;">
+          <tbody>
+            <tr>
+              <td colspan="2" style="padding: 9px 12px; background: #e2e8f0; border: 1px solid #cbd5e1; font-size: 13px; font-weight: 700; color: #0f172a; text-align: center; text-transform: uppercase; letter-spacing: 0.4px;">
+                Vendor &amp; Statutory Details
+              </td>
+            </tr>
+            ${detailRow("Vendor Legal Name", params.vendorName, { shaded: true })}
+            ${detailRow("Contact Person", reg.contactPerson)}
+            ${detailRow("Official Email", params.vendorEmail, { shaded: true })}
+            ${detailRow("WhatsApp / Mobile", reg.phone)}
+            ${detailRow("Registered Address", reg.registeredAddress, { shaded: true })}
+            ${detailRow("GSTIN Number", reg.gstNumber, { mono: true })}
+            ${detailRow("PAN Number", reg.panNumber, { mono: true, shaded: true })}
+            <tr>
+              <td colspan="2" style="padding: 9px 12px; background: #e2e8f0; border: 1px solid #cbd5e1; font-size: 13px; font-weight: 700; color: #0f172a; text-align: center; text-transform: uppercase; letter-spacing: 0.4px;">
+                Bank Remittance Details
+              </td>
+            </tr>
+            ${detailRow("Bank Name", reg.bankName, { shaded: true })}
+            ${detailRow("Account Number", reg.accountNumber, { mono: true })}
+            ${detailRow("IFSC Code", reg.ifscCode, { mono: true, shaded: true })}
+          </tbody>
+        </table>
+
+        <div style="padding: 10px 12px; background: #fff7ed; border-top: 1px solid #fed7aa; font-size: 13px; line-height: 1.45; color: #9a3412;">
+          <strong>Kindly verify the above details:</strong> Please reply to this email immediately if any statutory or bank remittance details require correction.
+        </div>
+      </div>
     `
       : "";
 
