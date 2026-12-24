@@ -224,7 +224,46 @@ export default function InvoiceManagement() {
       }
       setInvoiceCopyUrl(res.url);
       setInvoiceCopyName(file.name);
-      toast({ title: "Invoice Copy Uploaded", description: `${file.name} attached.` });
+
+      const ext = res.extracted;
+      if (ext) {
+        const filled: string[] = [];
+        if (ext.invoice_number && !revisionOf) {
+          setInvoiceNumber(ext.invoice_number);
+          filled.push("Invoice #");
+        }
+        if (ext.invoice_date) {
+          setInvoiceDate(ext.invoice_date);
+          filled.push("Date");
+        }
+        if (ext.vendor_gstin) {
+          setVendorGstin(ext.vendor_gstin);
+          filled.push("GSTIN");
+        }
+        if (ext.invoice_amount && !isAdvance) {
+          setInvoiceAmount(ext.invoice_amount);
+          filled.push("Amount");
+        }
+        if (typeof ext.tds_amount === "number" && ext.tds_amount > 0 && !isAdvance) {
+          setTdsAmount(ext.tds_amount);
+          filled.push("TDS");
+        }
+        toast({
+          title: "Invoice Uploaded & Auto-Filled",
+          description:
+            filled.length > 0
+              ? `Extracted ${filled.join(", ")} from ${file.name}. Please verify before submitting.`
+              : `${file.name} attached.`,
+        });
+      } else {
+        toast({
+          title: "Invoice Copy Uploaded",
+          description:
+            res.ocrStatus === "unavailable"
+              ? `${file.name} attached (add GEMINI_API_KEY in .env to enable auto-fill).`
+              : `${file.name} attached. Please verify or enter fields manually.`,
+        });
+      }
     } catch (err: any) {
       toast({ title: "Upload Error", description: err.message, variant: "destructive" });
     } finally {
@@ -1118,6 +1157,41 @@ export default function InvoiceManagement() {
                   );
                 })()}
 
+              <div className="space-y-1.5">
+                <Label>
+                  Tax Invoice Copy (PDF / Image, max 5 MB){!revisionOf && " *"}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 w-full">
+                    <Upload className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="truncate">
+                      {uploadingInvoiceCopy
+                        ? "Uploading & reading invoice..."
+                        : invoiceCopyName
+                          ? invoiceCopyName
+                          : "Choose PDF, JPG, PNG, or WEBP (max 5 MB)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      disabled={uploadingInvoiceCopy}
+                      onChange={handleInvoiceFileChange}
+                    />
+                  </label>
+                </div>
+                {invoiceCopyUrl && (
+                  <a
+                    href={invoiceCopyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline"
+                  >
+                    Uploaded — Preview file <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label>Vendor Invoice Number *</Label>
@@ -1229,41 +1303,6 @@ export default function InvoiceManagement() {
                       ).toLocaleString("en-IN")}
                     </strong>
                   </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>
-                  Tax Invoice Copy (PDF / Image, max 5 MB){!revisionOf && " *"}
-                </Label>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 w-full">
-                    <Upload className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span className="truncate">
-                      {uploadingInvoiceCopy
-                        ? "Uploading..."
-                        : invoiceCopyName
-                          ? invoiceCopyName
-                          : "Choose PDF, JPG, PNG, or WEBP (max 5 MB)"}
-                    </span>
-                    <input
-                      type="file"
-                      accept=".pdf,image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      disabled={uploadingInvoiceCopy}
-                      onChange={handleInvoiceFileChange}
-                    />
-                  </label>
-                </div>
-                {invoiceCopyUrl && (
-                  <a
-                    href={invoiceCopyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline"
-                  >
-                    Uploaded — Preview file <ExternalLink className="w-3 h-3" />
-                  </a>
                 )}
               </div>
 

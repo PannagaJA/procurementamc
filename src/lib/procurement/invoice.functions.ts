@@ -28,6 +28,10 @@ import {
   MAX_INVOICE_FILE_BYTES,
   validateInvoiceSubmission,
 } from "@/lib/procurement/invoiceValidation";
+import {
+  parseGeminiInvoiceJson,
+  type ExtractedInvoiceFields,
+} from "@/lib/procurement/invoiceOcr";
 
 export { evaluateThreeWayMatch, normalizeInvoiceNumber };
 
@@ -112,8 +116,72 @@ export const uploadInvoiceDocument = createServerFn({ method: "POST" })
       return { ok: false as const, error: `Failed to upload invoice copy: ${upErr.message}` };
     }
     const { data: urlData } = supabaseAdmin.storage.from(bucket).getPublicUrl(path);
-    return { ok: true as const, url: urlData.publicUrl };
+    const ocr = await extractInvoiceWithGemini(cleanBase64, mime);
+    return {
+      ok: true as const,
+      url: urlData.publicUrl,
+      extracted: ocr.extracted,
+      ocrStatus: ocr.ocrStatus,
+    };
   });
+
+async function extractInvoiceWithGemini(
+  cleanBase64: string,
+  mimeType: string,
+): Promise<{
+  extracted: ExtractedInvoiceFields | null;
+  ocrStatus: "extracted" | "unavailable" | "failed";
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return { extracted: null, ocrStatus: "unavailable" };
+  }
+
+  const primary = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const models = [primary, "gemini-flash-latest", "gemini-2.5-flash"].filter(
+    (m, i, arr) => arr.indexOf(m) === i,
+  );
+
+  const prompt =
+    "Extract fields from this vendor tax invoice. Return ONLY a JSON object with keys: " +
+    'invoice_number (string or null), invoice_date (YYYY-MM-DD or null), vendor_gstin (15-char Indian GSTIN or null), invoice_amount (grand total payable number including GST, or null), tds_amount (TDS number if explicitly shown, else null).';
+
+  for (const model of models) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: cleanBase64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: "application/json",
+            },
+          }),
+        },
+      );
+      if (!resp.ok) continue;
+      const json: any = await resp.json();
+      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const extracted = parseGeminiInvoiceJson(text);
+      if (extracted) {
+        return { extracted, ocrStatus: "extracted" };
+      }
+    } catch {
+      // try fallback model
+    }
+  }
+  return { extracted: null, ocrStatus: "failed" };
+}
 
 export type ApproveInvoiceInput = {
   invoice_id: string;
