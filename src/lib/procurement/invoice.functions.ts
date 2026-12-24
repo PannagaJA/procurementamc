@@ -132,15 +132,24 @@ async function extractInvoiceWithGemini(
   extracted: ExtractedInvoiceFields | null;
   ocrStatus: "extracted" | "unavailable" | "failed";
 }> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  let apiKey = process.env.GEMINI_API_KEY?.trim();
+  // In local dev, prefer the latest .env value on disk so editing .env works without a restart
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      const fs = await import("node:fs");
+      const envRaw = fs.readFileSync(".env", "utf8");
+      const match = envRaw.match(/^GEMINI_API_KEY=(.+)$/m);
+      if (match) apiKey = match[1].trim().replace(/^["']|["']$/g, "");
+    } catch {
+      // ignore if .env is not present
+    }
+  }
   if (!apiKey) {
     return { extracted: null, ocrStatus: "unavailable" };
   }
 
   const primary = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.5-flash-lite";
-  const models = [primary, "gemini-flash-latest", "gemini-2.5-flash"].filter(
-    (m, i, arr) => arr.indexOf(m) === i,
-  );
+  const models = [primary, "gemini-flash-latest"].filter((m, i, arr) => arr.indexOf(m) === i);
 
   const prompt =
     "Extract fields from this vendor tax invoice. Return ONLY a JSON object with keys: " +
@@ -153,6 +162,7 @@ async function extractInvoiceWithGemini(
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
             contents: [
               {

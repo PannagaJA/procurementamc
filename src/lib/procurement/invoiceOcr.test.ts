@@ -33,7 +33,19 @@ assert.deepEqual(partial, {
   tds_amount: null,
 });
 
-// 3. Malformed JSON returns null safely
+// 3. Normalizes DD/MM/YYYY date from handwritten Indian bills
+const dmyRes = parseGeminiInvoiceJson(
+  JSON.stringify({
+    invoice_number: "INV-2026-1008",
+    invoice_date: "24/12/2026",
+    vendor_gstin: "29ABCDE1234F1Z5",
+    invoice_amount: 19995,
+  }),
+  "2026-12-24",
+);
+assert.equal(dmyRes?.invoice_date, "2026-12-24");
+
+// 4. Malformed JSON returns null safely
 assert.equal(parseGeminiInvoiceJson("not json"), null);
 
 console.log("invoiceOcr tests passed");
