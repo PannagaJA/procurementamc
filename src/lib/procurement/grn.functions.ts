@@ -420,6 +420,11 @@ export const createGrn = createServerFn({ method: "POST" })
       }
     }
 
+    if (initialStatus === "accepted") {
+      const { syncGrnToInventory } = await import("@/lib/procurement/inventorySync.functions");
+      await syncGrnToInventory(mutationDb, { grnId: grn.id, actorId: context.userId });
+    }
+
     return { ok: true as const, grn, acceptedValue: acceptedVal };
   });
 
@@ -573,6 +578,12 @@ export const technicalVerify = createServerFn({ method: "POST" })
           }
         })
         .catch(() => {});
+    }
+
+    // When GRN is accepted, sync accepted quantities into Central Stores inventory
+    if (data.is_accepted) {
+      const { syncGrnToInventory } = await import("@/lib/procurement/inventorySync.functions");
+      await syncGrnToInventory(mutationDb, { grnId: data.grn_id, actorId: context.userId });
     }
 
     // When GRN is accepted, ensure underlying PO status is issued if it was approved

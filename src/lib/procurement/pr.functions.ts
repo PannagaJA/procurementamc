@@ -34,6 +34,8 @@ export type CreatePrInput = {
     est_unit_price: number;
     /** SOP item group (src/lib/procurement/itemGroups.ts). */
     item_group: string;
+    inventory_item_id?: string | null;
+    inventory_category_id?: string | null;
   }[];
 };
 
@@ -214,20 +216,28 @@ export const createPr = createServerFn({ method: "POST" })
 
     const items = (data.line_items ?? []).filter((i) => i.description?.trim());
     if (items.length) {
-      const { error: liErr } = await db.from("pr_line_items").insert(
-        items.map((i) => ({
-          pr_id: pr.id,
-          description: i.description,
-          unit: i.unit,
-          qty_required: i.qty_required,
-          qty_in_stock: i.qty_in_stock,
-          net_qty_to_procure: Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)),
-          est_unit_price: i.est_unit_price,
-          item_group: i.item_group,
-          est_total:
-            Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)) * Number(i.est_unit_price),
-        })),
-      );
+      const baseRows = items.map((i) => ({
+        pr_id: pr.id,
+        description: i.description,
+        unit: i.unit,
+        qty_required: i.qty_required,
+        qty_in_stock: i.qty_in_stock,
+        net_qty_to_procure: Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)),
+        est_unit_price: i.est_unit_price,
+        item_group: i.item_group,
+        est_total:
+          Math.max(0, Number(i.qty_required) - Number(i.qty_in_stock)) * Number(i.est_unit_price),
+      }));
+      const extendedRows = items.map((i, idx) => ({
+        ...baseRows[idx],
+        inventory_item_id: i.inventory_item_id ?? null,
+        inventory_category_id: i.inventory_category_id ?? null,
+      }));
+      let { error: liErr } = await db.from("pr_line_items").insert(extendedRows);
+      if (liErr && /inventory_item_id|inventory_category_id|column/i.test(liErr.message)) {
+        const retry = await db.from("pr_line_items").insert(baseRows);
+        liErr = retry.error;
+      }
       if (liErr) return { ok: false as const, error: liErr.message, code: "line_items_failed" };
     }
 

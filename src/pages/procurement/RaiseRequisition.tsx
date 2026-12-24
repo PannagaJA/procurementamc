@@ -62,6 +62,8 @@ import {
   fetchMonthlySpendBreakdown,
 } from "@/lib/procurement/authorityMatrix";
 import { createPr, resubmitPr, rateContractCoverage } from "@/lib/procurement/pr.functions";
+import { listInventoryLookup } from "@/lib/procurement/inventorySync.functions";
+import { computeNetToProcure } from "@/lib/procurement/inventorySync";
 import { ITEM_GROUPS, itemGroupLabel } from "@/lib/procurement/itemGroups";
 import { listPrBudgetHeads } from "@/lib/procurement/budget.functions";
 import { isOverBudget } from "@/lib/procurement/budgetLedger";
@@ -76,6 +78,8 @@ type LineItem = {
   qty_in_stock: number;
   est_unit_price: number;
   item_group: string;
+  inventory_category_id?: string | null;
+  inventory_item_id?: string | null;
 };
 
 const CATEGORIES = [
@@ -93,6 +97,8 @@ export default function RaiseRequisition() {
   const { toast } = useToast();
 
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
+  const [inventoryCategories, setInventoryCategories] = useState<any[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<any[]>([]);
   const [matrixRules, setMatrixRules] = useState<any[]>([]);
   const [loadingRules, setLoadingRules] = useState(true);
   const [confirmPrOpen, setConfirmPrOpen] = useState(false);
@@ -229,6 +235,11 @@ export default function RaiseRequisition() {
         .eq("active", true);
       if (rules) {
         setMatrixRules(rules);
+      }
+      const invRes = await (listInventoryLookup as any)();
+      if (invRes?.ok) {
+        setInventoryCategories(invRes.categories || []);
+        setInventoryItems(invRes.items || []);
       }
       setLoadingRules(false);
     }
@@ -470,6 +481,8 @@ export default function RaiseRequisition() {
           qty_in_stock: Number(i.qty_in_stock),
           est_unit_price: Number(i.est_unit_price),
           item_group: i.item_group,
+          inventory_item_id: i.inventory_item_id ?? null,
+          inventory_category_id: i.inventory_category_id ?? null,
         })),
       };
 
@@ -843,6 +856,88 @@ export default function RaiseRequisition() {
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
+                          {inventoryCategories.length > 0 && (
+                            <>
+                              <div className="md:col-span-3 space-y-1">
+                                <Label className="text-xs">Inventory Category (Optional)</Label>
+                                <Select
+                                  value={item.inventory_category_id || "_none"}
+                                  onValueChange={(v) => {
+                                    const catId = v === "_none" ? null : v;
+                                    setLineItems((prev) =>
+                                      prev.map((li) =>
+                                        li.id === item.id
+                                          ? { ...li, inventory_category_id: catId, inventory_item_id: null }
+                                          : li,
+                                      ),
+                                    );
+                                  }}
+                                >
+                                  <SelectTrigger>
+                                    <SelectValue placeholder="Filter Central Stores category..." />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="_none">All / New Category</SelectItem>
+                                    {inventoryCategories.map((c: any) => (
+                                      <SelectItem key={c.id} value={c.id}>
+                                        {c.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <div className="md:col-span-3 space-y-1">
+                                <Label className="text-xs">Link Stock Item (Live Central Stores)</Label>
+                                <Select
+                                  value={item.inventory_item_id || "_custom"}
+                                  onValueChange={(v) => {
+                                    if (v === "_custom") {
+                                      handleItemChange(item.id, "inventory_item_id", null);
+                                      return;
+                                    }
+                                    const inv = inventoryItems.find((x: any) => x.id === v);
+                                    if (inv) {
+                                      setLineItems((prev) =>
+                                        prev.map((li) =>
+                                          li.id === item.id
+                                            ? {
+                                                ...li,
+                                                inventory_item_id: inv.id,
+                                                inventory_category_id: inv.category_id ?? li.inventory_category_id,
+                                                description: li.description.trim() ? li.description : inv.item_name,
+                                                qty_in_stock: Number(inv.quantity_available || 0),
+                                                est_unit_price:
+                                                  Number(li.est_unit_price) > 0
+                                                    ? li.est_unit_price
+                                                    : Number(inv.cost_per_unit || 0),
+                                              }
+                                            : li,
+                                        ),
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger>
+                                    <SelectValue placeholder="Search or enter new item..." />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="_custom">New / Unlisted Item</SelectItem>
+                                    {inventoryItems
+                                      .filter(
+                                        (inv: any) =>
+                                          !item.inventory_category_id ||
+                                          inv.category_id === item.inventory_category_id,
+                                      )
+                                      .map((inv: any) => (
+                                        <SelectItem key={inv.id} value={inv.id}>
+                                          {inv.item_name} (In Stock: {inv.quantity_available})
+                                        </SelectItem>
+                                      ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </>
+                          )}
                           <div className="md:col-span-6 space-y-1">
                             <Label className="text-xs">Item group *</Label>
                             <Select
@@ -936,11 +1031,31 @@ export default function RaiseRequisition() {
                               }
                             />
                           </div>
-                          <div className="text-xs text-slate-600 dark:text-slate-400">
-                            Net to Procure:{" "}
-                            <span className="font-semibold text-slate-900 dark:text-slate-100">
-                              {net} {item.unit}
+                          <div className="text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                            <span>
+                              Net to Procure:{" "}
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {net} {item.unit}
+                              </span>
                             </span>
+                            {(() => {
+                              const st = computeNetToProcure(item.qty_required, item.qty_in_stock);
+                              if (st.stockStatus === "in_stock") {
+                                return (
+                                  <Badge className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-100">
+                                    In Stock (Can Issue from Stores)
+                                  </Badge>
+                                );
+                              }
+                              if (st.stockStatus === "partial") {
+                                return (
+                                  <Badge className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-100">
+                                    Partial Stock ({st.availableStock} in Stores • Procure {st.netToProcure})
+                                  </Badge>
+                                );
+                              }
+                              return null;
+                            })()}
                           </div>
                           <div className="text-right text-sm">
                             Line Total:{" "}
