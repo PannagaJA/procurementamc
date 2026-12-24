@@ -12,6 +12,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   evaluateThreeWayMatch,
+  extractAdvanceLimit,
   normalizeInvoiceNumber,
   deviationEligible,
   validateDeductions,
@@ -27,6 +28,10 @@ import {
   MAX_INVOICE_FILE_BYTES,
   validateInvoiceSubmission,
 } from "@/lib/procurement/invoiceValidation";
+import {
+  parseGeminiInvoiceJson,
+  type ExtractedInvoiceFields,
+} from "@/lib/procurement/invoiceOcr";
 
 export { evaluateThreeWayMatch, normalizeInvoiceNumber };
 
@@ -39,6 +44,7 @@ export type SubmitInvoiceInput = {
   invoice_amount: number;
   tds_amount?: number;
   advance_adjusted?: number;
+  is_advance?: boolean;
   invoice_copy_url?: string | null;
   gst_details_json?: any;
   is_service_po?: boolean;
@@ -110,8 +116,72 @@ export const uploadInvoiceDocument = createServerFn({ method: "POST" })
       return { ok: false as const, error: `Failed to upload invoice copy: ${upErr.message}` };
     }
     const { data: urlData } = supabaseAdmin.storage.from(bucket).getPublicUrl(path);
-    return { ok: true as const, url: urlData.publicUrl };
+    const ocr = await extractInvoiceWithGemini(cleanBase64, mime);
+    return {
+      ok: true as const,
+      url: urlData.publicUrl,
+      extracted: ocr.extracted,
+      ocrStatus: ocr.ocrStatus,
+    };
   });
+
+async function extractInvoiceWithGemini(
+  cleanBase64: string,
+  mimeType: string,
+): Promise<{
+  extracted: ExtractedInvoiceFields | null;
+  ocrStatus: "extracted" | "unavailable" | "failed";
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return { extracted: null, ocrStatus: "unavailable" };
+  }
+
+  const primary = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const models = [primary, "gemini-flash-latest", "gemini-2.5-flash"].filter(
+    (m, i, arr) => arr.indexOf(m) === i,
+  );
+
+  const prompt =
+    "Extract fields from this vendor tax invoice. Return ONLY a JSON object with keys: " +
+    'invoice_number (string or null), invoice_date (YYYY-MM-DD or null), vendor_gstin (15-char Indian GSTIN or null), invoice_amount (grand total payable number including GST, or null), tds_amount (TDS number if explicitly shown, else null).';
+
+  for (const model of models) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: cleanBase64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: "application/json",
+            },
+          }),
+        },
+      );
+      if (!resp.ok) continue;
+      const json: any = await resp.json();
+      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const extracted = parseGeminiInvoiceJson(text);
+      if (extracted) {
+        return { extracted, ocrStatus: "extracted" };
+      }
+    } catch {
+      // try fallback model
+    }
+  }
+  return { extracted: null, ocrStatus: "failed" };
+}
 
 export type ApproveInvoiceInput = {
   invoice_id: string;
@@ -217,37 +287,51 @@ async function callerRoles(context: any): Promise<string[]> {
 async function loadMatchContext(
   admin: any,
   poId: string,
-  opts: { excludeInvoiceId?: string; isServicePo?: boolean; serviceCertUrl?: string | null },
+  opts: {
+    excludeInvoiceId?: string;
+    isServicePo?: boolean;
+    serviceCertUrl?: string | null;
+    isAdvance?: boolean;
+    advanceAdjusted?: number;
+  },
 ): Promise<MatchContext & { poNumber: string; vendorId: string; poStatus?: string; isServiceCategory: boolean }> {
   const [{ data: po }, { data: grns }, { data: invoices }] = await Promise.all([
     admin
       .from("purchase_orders")
-      .select("id, po_number, vendor_id, total_value, status, purchase_requisitions (category)")
+      .select("id, po_number, vendor_id, total_value, status, payment_terms, purchase_requisitions (category)")
       .eq("id", poId)
       .single(),
     admin.from("grns").select("accepted_value, status").eq("po_id", poId),
     admin
       .from("invoices")
-      .select("id, invoice_amount, approved_amount, match_status")
+      .select("id, invoice_amount, approved_amount, match_status, gst_details_json")
       .eq("po_id", poId),
   ]);
   const isServiceCategory = SERVICE_CATEGORIES.includes(po?.purchase_requisitions?.category);
+  const poTotal = Number(po?.total_value || 0);
+  const { advanceCap } = extractAdvanceLimit(po?.payment_terms, poTotal);
+  const liveOthers = (invoices ?? []).filter(
+    (i: any) =>
+      i.id !== opts.excludeInvoiceId && LIVE_INVOICE_STATUSES.includes(i.match_status),
+  );
+  const advanceAlreadyInvoiced = liveOthers
+    .filter((i: any) => i.gst_details_json?.is_advance === true)
+    .reduce((s: number, i: any) => s + committed(i), 0);
   return {
     poNumber: po?.po_number,
     vendorId: po?.vendor_id,
     poStatus: po?.status,
     isServiceCategory,
-    poTotal: Number(po?.total_value || 0),
+    poTotal,
     acceptedGrnTotal: (grns ?? [])
       .filter((g: any) => g.status === "accepted" || g.status === "partially_accepted")
       .reduce((s: number, g: any) => s + Number(g.accepted_value || 0), 0),
-    otherInvoiced: (invoices ?? [])
-      .filter(
-        (i: any) =>
-          i.id !== opts.excludeInvoiceId && LIVE_INVOICE_STATUSES.includes(i.match_status),
-      )
-      .reduce((s: number, i: any) => s + committed(i), 0),
+    otherInvoiced: liveOthers.reduce((s: number, i: any) => s + committed(i), 0),
     serviceException: !!(isServiceCategory && opts.isServicePo && opts.serviceCertUrl?.trim()),
+    isAdvance: !!opts.isAdvance,
+    advanceCap,
+    advanceAlreadyInvoiced,
+    advanceAdjusted: Number(opts.advanceAdjusted || 0),
   };
 }
 
@@ -316,9 +400,26 @@ export const submitInvoice = createServerFn({ method: "POST" })
     const ctx = await loadMatchContext(supabaseAdmin, data.po_id, {
       isServicePo: data.is_service_po,
       serviceCertUrl: data.service_completion_cert_url,
+      isAdvance: !!data.is_advance,
+      advanceAdjusted: data.is_advance ? 0 : validation.advanceAdjusted,
     });
     if (!ctx.poNumber)
       return { ok: false as const, error: "Purchase Order not found", code: "po_not_found" };
+
+    if (data.is_advance && (ctx.advanceCap ?? 0) <= 0) {
+      return {
+        ok: false as const,
+        error: `${ctx.poNumber} does not specify advance payment terms (e.g. "30% Advance").`,
+        code: "no_advance_terms",
+      };
+    }
+    if (!data.is_advance && validation.advanceAdjusted > (ctx.advanceAlreadyInvoiced ?? 0) + 0.01) {
+      return {
+        ok: false as const,
+        error: `Advance adjusted (₹${validation.advanceAdjusted.toLocaleString("en-IN")}) exceeds the advance paid/invoiced on ${ctx.poNumber} (₹${Number(ctx.advanceAlreadyInvoiced || 0).toLocaleString("en-IN")}).`,
+        code: "invalid_advance_adjustment",
+      };
+    }
 
     if (ctx.poStatus === "closed" || ctx.poStatus === "cancelled") {
       return {
@@ -384,14 +485,19 @@ export const submitInvoice = createServerFn({ method: "POST" })
         grn_id: grnId,
         invoice_number: invoiceNumber,
         invoice_amount: Number(data.invoice_amount) || 0,
+        approved_amount:
+          !data.is_advance && (validation.advanceAdjusted > 0 || validation.tdsAmount > 0)
+            ? validation.netPayable
+            : null,
         deductions_json: deductions,
         gst_details_json: {
           ...(data.gst_details_json ?? {}),
           gstin: validation.gstin,
           invoice_date: validation.invoiceDate,
-          tds_amount: validation.tdsAmount,
-          advance_adjusted: validation.advanceAdjusted,
-          net_payable: validation.netPayable,
+          is_advance: !!data.is_advance,
+          tds_amount: data.is_advance ? 0 : validation.tdsAmount,
+          advance_adjusted: data.is_advance ? 0 : validation.advanceAdjusted,
+          net_payable: data.is_advance ? Number(data.invoice_amount) || 0 : validation.netPayable,
           invoice_copy_url:
             data.invoice_copy_url ?? data.gst_details_json?.invoice_copy_url ?? null,
         },
@@ -442,7 +548,7 @@ export const runThreeWayMatch = createServerFn({ method: "POST" })
     const { data: inv } = await supabaseAdmin
       .from("invoices")
       .select(
-        "id, po_id, invoice_amount, match_status, held_at, is_service_po, service_completion_cert_url",
+        "id, po_id, invoice_amount, match_status, held_at, is_service_po, service_completion_cert_url, gst_details_json",
       )
       .eq("id", data.invoice_id)
       .single();
@@ -458,6 +564,8 @@ export const runThreeWayMatch = createServerFn({ method: "POST" })
       excludeInvoiceId: inv.id,
       isServicePo: inv.is_service_po,
       serviceCertUrl: inv.service_completion_cert_url,
+      isAdvance: !!(inv.gst_details_json as any)?.is_advance,
+      advanceAdjusted: Number((inv.gst_details_json as any)?.advance_adjusted || 0),
     });
     const { matchStatus, holdReason, holdCode } = evaluateThreeWayMatch(ctx, inv.invoice_amount);
 
@@ -506,7 +614,7 @@ export const approveInvoice = createServerFn({ method: "POST" })
     const { data: inv, error: invErr } = await db
       .from("invoices")
       .select(
-        "id, po_id, invoice_number, match_status, hold_reason, invoice_amount, is_service_po, service_completion_cert_url, deviation_status, submitted_by",
+        "id, po_id, invoice_number, match_status, hold_reason, invoice_amount, is_service_po, service_completion_cert_url, deviation_status, submitted_by, gst_details_json",
       )
       .eq("id", data.invoice_id)
       .single();
@@ -533,6 +641,8 @@ export const approveInvoice = createServerFn({ method: "POST" })
       excludeInvoiceId: inv.id,
       isServicePo: inv.is_service_po,
       serviceCertUrl: inv.service_completion_cert_url,
+      isAdvance: !!(inv.gst_details_json as any)?.is_advance,
+      advanceAdjusted: Number((inv.gst_details_json as any)?.advance_adjusted || 0),
     });
     const recheck = evaluateThreeWayMatch(ctx, inv.invoice_amount);
     // An EVP-approved deviation stands as long as the gap is still within tolerance.

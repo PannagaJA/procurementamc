@@ -105,12 +105,20 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
 
     const { data: pr, error: prErr } = await supabaseAdmin
       .from("purchase_requisitions")
-      .select("id, category, department_id, estimated_value, pr_number")
+      .select("id, category, department_id, estimated_value, pr_number, status")
       .eq("id", rfq.pr_id)
       .single();
 
     if (prErr || !pr)
       return { ok: false as const, error: "Requisition not found", code: "pr_not_found" };
+
+    if (pr.status !== "approved") {
+      return {
+        ok: false as const,
+        error: `Purchase requisition ${pr.pr_number} is "${pr.status}". No procurement step may proceed until it is approved.`,
+        code: "pr_not_approved",
+      };
+    }
 
     // 2. Fetch quotation lines for this RFQ with service role
     const { data: quotes, error: qErr } = await supabaseAdmin

@@ -12,6 +12,7 @@ import {
   isSpecialCaseRfq,
 } from "@/lib/procurement/specialCase";
 import { evaluatePrOverrun, getLineScoreBadges } from "@/lib/procurement/csScoring";
+import { extractAdvanceLimit } from "@/lib/procurement/threeWayMatch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -896,6 +897,18 @@ export default function MyApprovals() {
                               Over budget
                             </Badge>
                           )}
+                          {(() => {
+                            const poTot = Number(po.total_value || Number(po.price || 0) + Number(po.taxes || 0));
+                            const { advancePercent, advanceCap } = extractAdvanceLimit(po.payment_terms, poTot);
+                            return advanceCap > 0 ? (
+                              <Badge
+                                variant="outline"
+                                className="text-indigo-700 border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-300"
+                              >
+                                Advance: {advancePercent}% (₹{advanceCap.toLocaleString("en-IN")})
+                              </Badge>
+                            ) : null;
+                          })()}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           Vendor:{" "}
@@ -929,6 +942,12 @@ export default function MyApprovals() {
                         <span className="font-medium">Scope: </span>
                         {po.scope_of_supply}
                       </p>
+                      {po.payment_terms && (
+                        <p className="text-slate-600 dark:text-slate-300">
+                          <span className="font-medium">Payment Terms: </span>
+                          {po.payment_terms}
+                        </p>
+                      )}
                       <div className="p-2 bg-slate-50 dark:bg-slate-900 rounded text-slate-500">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
                           Routing Rule:{" "}
