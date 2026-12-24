@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { inventoryApi } from "@/lib/inventoryApi";
+import { inventoryApi, generateItemCode } from "@/lib/inventoryApi";
 import Layout from "@/components/Layout";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -38,10 +39,9 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { Download, Trash2 } from "lucide-react";
+import { Download, Trash2, Plus, ScanLine } from "lucide-react";
 import QRScanner from "@/components/QRScanner";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ScanLine } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePagination } from "@/hooks/use-pagination";
 import { useAuth } from "@/lib/auth";
 import { PaginationControls } from "@/components/PaginationControls";
@@ -79,6 +79,108 @@ const InventoryList = () => {
   }
   const [userRole, setUserRole] = useState<string | null>(() => authCtx?.primaryRole || null);
   const [showQRScanner, setShowQRScanner] = useState(false);
+  const [addStockOpen, setAddStockOpen] = useState(false);
+  const [addingStock, setAddingStock] = useState(false);
+  const [stockForm, setStockForm] = useState({
+    item_name: "",
+    category_id: "",
+    location_id: "",
+    quantity_available: 10,
+    cost_per_unit: 0,
+    asset_type: "recurring",
+    specifications: "",
+  });
+
+  const canAddStock =
+    !authCtx?.isReadOnly &&
+    (authCtx?.hasRole?.("admin") ||
+      authCtx?.hasRole?.("procurement_officer") ||
+      authCtx?.hasRole?.("stores"));
+
+  const handleAddStockItem = async () => {
+    if (!stockForm.item_name.trim() || !stockForm.category_id) {
+      toast({
+        title: "Validation Error",
+        description: "Item Name and Category are required.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const qty = Math.max(1, Number(stockForm.quantity_available) || 1);
+    const unitCost = Math.max(0, Number(stockForm.cost_per_unit) || 0);
+    setAddingStock(true);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      let generatedCode = `STK-${Date.now().toString().slice(-6)}`;
+      if (stockForm.category_id && stockForm.location_id) {
+        try {
+          const codes = await generateItemCode(stockForm.category_id, stockForm.location_id, 1);
+          if (codes?.[0]) generatedCode = codes[0];
+        } catch {
+          // Fallback to timestamp code if sequence lookup fails
+        }
+      }
+
+      const { data: inserted, error } = await supabase
+        .from("inventory")
+        .insert({
+          item_code: generatedCode,
+          item_name: stockForm.item_name.trim(),
+          category_id: stockForm.category_id,
+          location_id: stockForm.location_id || null,
+          quantity_available: qty,
+          cost_per_unit: unitCost,
+          asset_type: stockForm.asset_type || "recurring",
+          specifications: stockForm.specifications.trim() || null,
+          status: "in-use",
+          created_by: user?.id ?? null,
+        })
+        .select("*")
+        .single();
+
+      if (error) throw error;
+
+      if (inserted?.id && user?.id) {
+        await supabase.from("inventory_history").insert({
+          inventory_id: inserted.id,
+          action: "created",
+          changed_by: user.id,
+          details: {
+            source: "stores_manual_add",
+            quantity_added: qty,
+            item_code: inserted.item_code,
+          },
+        });
+      }
+
+      toast({
+        title: "Stock Item Added",
+        description: `${inserted.item_name} (Qty: ${qty}) added to Central Stores inventory.`,
+      });
+      setAddStockOpen(false);
+      setStockForm({
+        item_name: "",
+        category_id: "",
+        location_id: "",
+        quantity_available: 10,
+        cost_per_unit: 0,
+        asset_type: "recurring",
+        specifications: "",
+      });
+      queryClient.invalidateQueries({ queryKey: ["inventory"] });
+    } catch (err: any) {
+      toast({
+        title: "Failed to add stock item",
+        description: err?.message || "Could not insert inventory item.",
+        variant: "destructive",
+      });
+    } finally {
+      setAddingStock(false);
+    }
+  };
 
   useEffect(() => {
     if (authCtx?.primaryRole) {
@@ -424,10 +526,19 @@ const InventoryList = () => {
         </Card>
 
         <Card className="bg-card/90 backdrop-blur-sm shadow-xl border-0 rounded-xl transition-all duration-300 hover:shadow-2xl">
-          <CardHeader className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/20 dark:to-indigo-950/20 rounded-t-xl">
+          <CardHeader className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/20 dark:to-indigo-950/20 rounded-t-xl flex flex-row items-center justify-between gap-4">
             <CardTitle className="text-2xl font-bold text-card-foreground">
               Search & Filters
             </CardTitle>
+            {canAddStock && (
+              <Button
+                onClick={() => setAddStockOpen(true)}
+                className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full px-5 font-semibold gap-1.5 shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Add Stock Item
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="space-y-6 p-4 sm:p-8">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -712,6 +823,141 @@ const InventoryList = () => {
             <DialogTitle>Scan QR Code</DialogTitle>
           </DialogHeader>
           <QRScanner onScan={handleQRScan} onClose={() => setShowQRScanner(false)} />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={addStockOpen} onOpenChange={setAddStockOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Add Central Stores Stock Item</DialogTitle>
+            <DialogDescription>
+              Add a stock item with available quantity to Central Stores inventory.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="stock-item-name">Item Name *</Label>
+              <Input
+                id="stock-item-name"
+                placeholder="e.g., A4 Printer Paper Ream"
+                value={stockForm.item_name}
+                onChange={(e) => setStockForm({ ...stockForm, item_name: e.target.value })}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label>Category *</Label>
+                <Select
+                  value={stockForm.category_id}
+                  onValueChange={(v) => setStockForm({ ...stockForm, category_id: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select category" />
+                  </SelectTrigger>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)] min-w-[225px] max-w-[260px]">
+                    {categories.map((cat) => (
+                      <SelectItem key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Location</Label>
+                <Select
+                  value={stockForm.location_id}
+                  onValueChange={(v) => setStockForm({ ...stockForm, location_id: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select location" />
+                  </SelectTrigger>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)] min-w-[225px] max-w-[260px]">
+                    {locations.map((loc) => (
+                      <SelectItem key={loc.id} value={loc.id}>
+                        {loc.name}
+                        {loc.prefix ? ` (${loc.prefix})` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="stock-qty">Quantity *</Label>
+                <Input
+                  id="stock-qty"
+                  type="number"
+                  min={1}
+                  value={stockForm.quantity_available}
+                  onChange={(e) =>
+                    setStockForm({
+                      ...stockForm,
+                      quantity_available: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="stock-cost">Unit Cost (₹)</Label>
+                <Input
+                  id="stock-cost"
+                  type="number"
+                  min={0}
+                  value={stockForm.cost_per_unit}
+                  onChange={(e) =>
+                    setStockForm({
+                      ...stockForm,
+                      cost_per_unit: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Asset Type</Label>
+                <Select
+                  value={stockForm.asset_type}
+                  onValueChange={(v) => setStockForm({ ...stockForm, asset_type: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Asset type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="recurring">Recurring / Consumables</SelectItem>
+                    <SelectItem value="capital">Capital</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="stock-specs">Specifications</Label>
+              <Input
+                id="stock-specs"
+                placeholder="Optional specs or remarks"
+                value={stockForm.specifications}
+                onChange={(e) => setStockForm({ ...stockForm, specifications: e.target.value })}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAddStockOpen(false)} disabled={addingStock}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleAddStockItem}
+              disabled={addingStock}
+              className="bg-[#0B1437] hover:bg-[#111f54] text-white rounded-full px-6 font-semibold"
+            >
+              {addingStock ? "Adding..." : "Save Stock Item"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </Layout>

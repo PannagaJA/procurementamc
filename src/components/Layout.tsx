@@ -236,7 +236,7 @@ const Layout = ({ children, extraHeader, hideGlobalNav }: LayoutProps) => {
   const dashboardPath = getRoleDashboardPath(authCtx?.primaryRole ?? null);
   const campusNav: NavItem[] = [
     { label: "Dashboard", path: dashboardPath, icon: Home },
-    ...show(canSeeCampusAdminItems && !isReadOnly, [
+    ...show((canSeeCampusAdminItems || isRole("stores")) && !isReadOnly, [
       { label: "Add Item", path: "/add", icon: PlusSquare },
     ]),
     ...show(canSeeCampusAdminItems, [
