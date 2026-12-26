@@ -76,6 +76,12 @@ export const uploadInvoiceDocument = createServerFn({ method: "POST" })
       return { ok: false as const, error: "Not authorized to upload invoice documents." };
     }
 
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("uploadInvoiceDocument", context.userId, 10, 60_000);
+    if (!rl.ok) {
+      return { ok: false as const, error: rl.error };
+    }
+
     const mime = String(data.mimeType || "").toLowerCase();
     if (!(ALLOWED_INVOICE_MIME_TYPES as readonly string[]).includes(mime)) {
       return {
@@ -367,6 +373,12 @@ export const submitInvoice = createServerFn({ method: "POST" })
       };
     }
 
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("submitInvoice", context.userId, 15, 60_000);
+    if (!rl.ok) {
+      return { ok: false as const, error: rl.error, code: rl.code };
+    }
+
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const invoiceNumber = normalizeInvoiceNumber(data.invoice_number);
     const validation = validateInvoiceSubmission({
@@ -621,6 +633,10 @@ export const approveInvoice = createServerFn({ method: "POST" })
       );
     }
 
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("approveInvoice", context.userId, 15, 60_000);
+    if (!rl.ok) throw new Error(rl.error);
+
     const { data: inv, error: invErr } = await db
       .from("invoices")
       .select(
@@ -728,6 +744,10 @@ export const recordPayment = createServerFn({ method: "POST" })
         `Recording payment requires Finance role authorization. You hold: ${held.join(", ") || "none"}.`,
       );
     }
+
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("recordPayment", context.userId, 15, 60_000);
+    if (!rl.ok) throw new Error(rl.error);
 
     const { data: inv, error: invErr } = await db
       .from("invoices")

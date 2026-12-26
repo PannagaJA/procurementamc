@@ -108,6 +108,9 @@ export const createPo = createServerFn({ method: "POST" })
         code: "unauthorized",
       };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createPo", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const { assertPrApproved, assertVendorEmpanelled, assertNoPoSplitting } =
       await import("@/server/procurement/guards");

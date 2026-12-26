@@ -96,6 +96,9 @@ export const createPr = createServerFn({ method: "POST" })
     const { isReadOnlyUser } = await import("@/lib/roleAliases");
     if (isReadOnlyUser(roles.map((r) => r.role)))
       return { ok: false as const, error: "Your role has read-only access." };
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createPr", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const linesRaw = data.line_items ?? [];
     const computedTotal = linesRaw.reduce((sum, item) => {

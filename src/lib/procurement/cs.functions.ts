@@ -72,6 +72,9 @@ export const prepareComparativeStatement = createServerFn({ method: "POST" })
       held.includes("admin") ||
       held.includes("procurement_officer") ||
       held.includes("procurement_executive");
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("prepareCs", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     if (!isProcurementTeam) {
       return {
