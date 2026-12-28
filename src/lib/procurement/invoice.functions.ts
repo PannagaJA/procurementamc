@@ -751,7 +751,7 @@ export const recordPayment = createServerFn({ method: "POST" })
 
     const { data: inv, error: invErr } = await db
       .from("invoices")
-      .select("id, invoice_number, po_id, match_status, invoice_amount, approved_amount")
+      .select("id, invoice_number, po_id, match_status, invoice_amount, approved_amount, gst_details_json")
       .eq("id", data.invoice_id)
       .single();
 
@@ -861,15 +861,23 @@ export const recordPayment = createServerFn({ method: "POST" })
       actor: context.userId,
     });
 
-    // Budget: the paid amount moves from committed to spent on the PO's budget head.
+    // Budget: advance payments stay committed until goods are received and the final payment is sent.
+    const isAdvanceInvoice = Boolean((inv.gst_details_json as any)?.is_advance);
+    const advanceAdjusted = isAdvanceInvoice
+      ? 0
+      : Math.max(0, Number((inv.gst_details_json as any)?.advance_adjusted || 0));
     const budget = inv.po_id ? await import("@/server/procurement/budget") : null;
-    if (budget && inv.po_id) {
+    if (budget && inv.po_id && !isAdvanceInvoice) {
+      const spendAmount = paymentAmount + advanceAdjusted;
       await budget.spendForPayment(supabaseAdmin as any, {
         poId: inv.po_id,
         invoiceId: inv.id,
-        amount: paymentAmount,
+        amount: spendAmount,
         actorId: context.userId,
-        notes: `Invoice ${inv.invoice_number} paid`,
+        notes:
+          advanceAdjusted > 0
+            ? `Invoice ${inv.invoice_number} paid (incl. ₹${advanceAdjusted.toLocaleString("en-IN")} advance settled)`
+            : `Invoice ${inv.invoice_number} paid`,
       });
     }
 

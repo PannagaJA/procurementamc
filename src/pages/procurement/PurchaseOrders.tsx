@@ -1079,7 +1079,7 @@ export default function PurchaseOrders() {
                                 Number(po.total_value || 0),
                               );
                               return (
-                                <p className="text-slate-600 dark:text-slate-400 pt-1">
+                                <div className="text-slate-600 dark:text-slate-400 pt-1">
                                   <span className="font-semibold text-slate-700 dark:text-slate-300">
                                     Payment Terms:{" "}
                                   </span>
@@ -1092,7 +1092,7 @@ export default function PurchaseOrders() {
                                       Advance: {advancePercent}% (₹{advanceCap.toLocaleString("en-IN")})
                                     </Badge>
                                   )}
-                                </p>
+                                </div>
                               );
                             })()}
                           </div>
