@@ -41,6 +41,15 @@ export interface SendMailOptions {
 /** Base mail sender */
 export async function sendMail(opts: SendMailOptions) {
   try {
+    const { checkEmailRateLimits } = await import("@/server/security/rateLimit");
+    const toList = Array.isArray(opts.to) ? opts.to : [opts.to];
+    const ccList = opts.cc ? (Array.isArray(opts.cc) ? opts.cc : [opts.cc]) : [];
+    const rl = checkEmailRateLimits([...toList, ...ccList]);
+    if (!rl.ok) {
+      console.warn(`[SMTP] Rate limit exceeded: ${rl.error}`);
+      return { ok: false, error: rl.error };
+    }
+
     const transporter = getMailTransporter();
     if (!transporter) {
       return {

@@ -8,6 +8,7 @@ const STATUS: Record<string, string> = {
   submitted: "Submitted",
   under_review: "Under review",
   escalated_to_evp: "With EVP",
+  fulfilled_from_stores: "Fulfilled from Stores",
   pending_approval: "Awaiting approval",
   approved: "Approved",
   rejected: "Rejected",

@@ -26,6 +26,9 @@ export const dispatchRfqEmail = createServerFn({ method: "POST" })
     if (!["admin", "procurement_officer", "procurement_executive"].some((r) => held.includes(r))) {
       return { ok: false as const, error: "Only the procurement team can email vendors." };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("dispatchRfqEmail", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error };
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { sendRfqInvitationEmail } = await import("@/server/email/smtp");
     const { linkOrigin, rfqVendorLink } = await import("@/server/quoteLinks");
@@ -115,6 +118,9 @@ export const dispatchPoEmail = createServerFn({ method: "POST" })
         code: "unauthorized",
       };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("dispatchPoEmail", context.userId, 10, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { sendPoIssuedEmail } = await import("@/server/email/smtp");
@@ -205,7 +211,16 @@ export const dispatchPoEmail = createServerFn({ method: "POST" })
 export const testSmtpConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: { testEmail: string }) => input)
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { getCallerRoles } = await import("@/server/procurement/roles");
+    const held = (await getCallerRoles(context.supabase as any, context.userId)).map((r) => r.role);
+    if (!held.includes("admin")) {
+      return { ok: false, error: "Only System Administrators can run SMTP tests." };
+    }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("testSmtpConnection", context.userId, 3, 10 * 60_000);
+    if (!rl.ok) return { ok: false, error: rl.error };
+
     const { sendMail } = await import("@/server/email/smtp");
     const result = await sendMail({
       to: data.testEmail,

@@ -36,7 +36,12 @@ export function parseGeminiInvoiceJson(rawText: string, todayIso?: string): Extr
 
   let invoice_date: string | null = null;
   if (typeof parsed.invoice_date === "string") {
-    const d = parsed.invoice_date.trim();
+    let d = parsed.invoice_date.trim();
+    // Normalize DD/MM/YYYY or DD-MM-YYYY to YYYY-MM-DD
+    const dmy = d.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
+    if (dmy) {
+      d = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    }
     const today = todayIso || new Date().toISOString().slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(new Date(`${d}T00:00:00Z`).getTime()) && d <= today) {
       invoice_date = d;

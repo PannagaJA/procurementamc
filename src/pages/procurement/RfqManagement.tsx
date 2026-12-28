@@ -1,5 +1,11 @@
 import { useState, useEffect } from "react";
 import { FilterSelect, statusFilterOptions, applyFilter } from "@/components/FilterSelect";
+import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { evaluatePrStockFulfillment } from "@/lib/procurement/inventorySync";
+import {
+  fulfillPrFromStores,
+  listInventoryLookup,
+} from "@/lib/procurement/inventorySync.functions";
 import Layout from "@/components/Layout";
 import { WhatsAppButtons } from "@/components/WhatsAppButtons";
 import { ChannelToggle } from "@/components/procurement/ChannelToggle";
@@ -153,6 +159,9 @@ export default function RfqManagement() {
   } | null>(null);
   const [debarReason, setDebarReason] = useState("");
   const [debarring, setDebarring] = useState(false);
+  const [inventoryItems, setInventoryItems] = useState<any[]>([]);
+  const [confirmFulfillOpen, setConfirmFulfillOpen] = useState(false);
+  const [fulfillingStores, setFulfillingStores] = useState(false);
 
   // Record Quote Modal
 
@@ -160,13 +169,13 @@ export default function RfqManagement() {
     setLoading(true);
     try {
       // Parallelize all queries concurrently in a single batch
-      const [res, { data: prData }, { data: allRfqPrs }, { data: allPoPrs }, { data: vData }] =
+      const [res, { data: prData }, { data: allRfqPrs }, { data: allPoPrs }, { data: vData }, invRes] =
         await Promise.all([
           (listRfqs as any)(),
           supabase
             .from("purchase_requisitions")
             .select(
-              "id, pr_number, category, scope, estimated_value, status, justification, pr_line_items (id, description, net_qty_to_procure, unit)",
+              "id, pr_number, category, scope, estimated_value, status, justification, pr_line_items (id, description, qty_required, net_qty_to_procure, unit)",
             )
             .eq("status", "approved"),
           supabase.from("rfqs").select("pr_id"),
@@ -177,7 +186,9 @@ export default function RfqManagement() {
               "id, name, gst_number, status, empanelment_expiry, email:bank_details_json->>email, phone:bank_details_json->>phone",
             )
             .eq("status", "empanelled"),
+          (listInventoryLookup as any)(),
         ]);
+      if (invRes?.ok) setInventoryItems(invRes.items || []);
 
       const list = res?.ok ? res.rfqs || [] : [];
       if (res?.ok) {
@@ -1002,6 +1013,79 @@ export default function RfqManagement() {
                   placeholder="Select response deadline"
                 />
               </div>
+
+              {/* Live Central Stores Stock Check before creating RFQ */}
+              {selectedPrId && (() => {
+                const selPr = approvedPrs.find((p) => p.id === selectedPrId);
+                if (!selPr || !(selPr.pr_line_items || []).length) return null;
+                const stockEval = evaluatePrStockFulfillment(selPr.pr_line_items, inventoryItems);
+                if (!stockEval.anyInStock && !stockEval.canFulfillAll) return null;
+                return (
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-2 ${
+                      stockEval.canFulfillAll
+                        ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 text-emerald-900 dark:text-emerald-200"
+                        : "bg-amber-50 dark:bg-amber-950/30 border-amber-300 text-amber-900 dark:text-amber-200"
+                    }`}
+                  >
+                    <div className="font-semibold">
+                      {stockEval.canFulfillAll
+                        ? "Live Central Stores Stock: All Items Available — No RFQ Needed"
+                        : "Live Central Stores Stock: Partial Stock Available"}
+                    </div>
+                    <ul className="space-y-0.5 text-[11px]">
+                      {stockEval.lines.map((l, idx) => (
+                        <li key={idx}>
+                          • {l.description}: Need {l.qtyRequired}, In Stores{" "}
+                          <strong>{l.availableStock}</strong>
+                          {l.shortfall > 0 ? ` (Shortfall: ${l.shortfall})` : " (Ready to issue)"}
+                        </li>
+                      ))}
+                    </ul>
+                    {stockEval.canFulfillAll && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={fulfillingStores}
+                        onClick={() => setConfirmFulfillOpen(true)}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white rounded-full text-xs"
+                      >
+                        Fulfill from Stores (No RFQ / PO Needed)
+                      </Button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <ConfirmActionDialog
+                open={confirmFulfillOpen}
+                onOpenChange={setConfirmFulfillOpen}
+                title="Confirm Issue from Central Stores"
+                description="Deduct the requested quantities from Central Stores inventory and close this PR as Fulfilled from Stores (no RFQ or PO will be created)?"
+                confirmLabel="Issue from Stores"
+                loading={fulfillingStores}
+                onConfirm={async () => {
+                  setConfirmFulfillOpen(false);
+                  if (!selectedPrId) return;
+                  setFulfillingStores(true);
+                  try {
+                    const r = await (fulfillPrFromStores as any)({ data: { pr_id: selectedPrId } });
+                    if (!r?.ok) {
+                      toast({ title: "Cannot Fulfill", description: r?.error, variant: "destructive" });
+                      return;
+                    }
+                    toast({
+                      title: "Fulfilled from Central Stores",
+                      description: `${r.prNumber} issued from inventory — no RFQ or PO needed.`,
+                    });
+                    setSelectedPrId("");
+                    setCreateOpen(false);
+                    loadData();
+                  } finally {
+                    setFulfillingStores(false);
+                  }
+                }}
+              />
 
               <div className="space-y-2">
                 <Label>Procurement Notes / Terms</Label>

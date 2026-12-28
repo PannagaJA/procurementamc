@@ -63,6 +63,9 @@ export const createRfq = createServerFn({ method: "POST" })
         code: "unauthorized",
       };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createRfq", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const { assertPrApproved } = await import("@/server/procurement/guards");
     const { ProcurementRuleError } = await import("@/server/procurement/errors");
@@ -186,6 +189,9 @@ export const createRateRfq = createServerFn({ method: "POST" })
         code: "unauthorized",
       };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createRfq", context.userId, 15, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const { RATE_CONTRACT_CATEGORIES, RATE_CONTRACT_MIN_QUOTES } =
       await import("@/lib/procurement/rateContracts");

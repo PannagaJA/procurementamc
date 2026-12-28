@@ -77,6 +77,9 @@ export const recordDelivery = createServerFn({ method: "POST" })
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createGrn", context.userId, 20, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const sessionDb = context.supabase as any;
     const mutationDb = await getMutationDb(context);
@@ -140,6 +143,9 @@ export const deleteDeliveryChallan = createServerFn({ method: "POST" })
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createGrn", context.userId, 20, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const mutationDb = await getMutationDb(context);
 
@@ -186,6 +192,9 @@ export const createGrn = createServerFn({ method: "POST" })
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createGrn", context.userId, 20, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const sessionDb = context.supabase as any;
     const mutationDb = await getMutationDb(context);
@@ -420,6 +429,11 @@ export const createGrn = createServerFn({ method: "POST" })
       }
     }
 
+    if (initialStatus === "accepted") {
+      const { syncGrnToInventory } = await import("@/lib/procurement/inventorySync.functions");
+      await syncGrnToInventory(mutationDb, { grnId: grn.id, actorId: context.userId });
+    }
+
     return { ok: true as const, grn, acceptedValue: acceptedVal };
   });
 
@@ -437,6 +451,9 @@ export const securityVerify = createServerFn({ method: "POST" })
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createGrn", context.userId, 20, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const mutationDb = await getMutationDb(context);
     const { error } = await mutationDb
@@ -465,6 +482,9 @@ export const technicalVerify = createServerFn({ method: "POST" })
     } catch (e: any) {
       return { ok: false as const, error: e.message, code: "forbidden" };
     }
+    const { checkUserRateLimit } = await import("@/server/security/rateLimit");
+    const rl = checkUserRateLimit("createGrn", context.userId, 20, 60_000);
+    if (!rl.ok) return { ok: false as const, error: rl.error, code: rl.code };
 
     const mutationDb = await getMutationDb(context);
     const nextStatus = data.is_accepted ? "accepted" : "rejected";
@@ -573,6 +593,12 @@ export const technicalVerify = createServerFn({ method: "POST" })
           }
         })
         .catch(() => {});
+    }
+
+    // When GRN is accepted, sync accepted quantities into Central Stores inventory
+    if (data.is_accepted) {
+      const { syncGrnToInventory } = await import("@/lib/procurement/inventorySync.functions");
+      await syncGrnToInventory(mutationDb, { grnId: data.grn_id, actorId: context.userId });
     }
 
     // When GRN is accepted, ensure underlying PO status is issued if it was approved
