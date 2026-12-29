@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import Layout from "@/components/Layout";
 import { useAuth } from "@/lib/auth";
@@ -14,7 +15,9 @@ import {
 } from "@/components/ui/table";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Check, Users, Trash2, Plus, UserPlus } from "lucide-react";
+import { Check, Users, Trash2, Plus, UserPlus, Clock, Search, X } from "lucide-react";
+import { UserRoleDepartmentFilter } from "@/components/UserRoleDepartmentFilter";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +31,8 @@ import {
 } from "@/components/ui/dialog";
 import { createAdminUser } from "@/lib/admin/users.functions";
 import type { AppRole } from "@/lib/admin/users.functions";
+import { getPendingRegistrationsCount } from "@/lib/admin/registrations.functions";
+import { ALL_ROLE_OPTIONS } from "@/lib/admin/roleOptions";
 import {
   Select,
   SelectContent,
@@ -66,10 +71,17 @@ const UserManagement = () => {
   const [principleCount, setPrincipleCount] = useState(0);
   const [librarianCount, setLibrarianCount] = useState(0);
   const [hodCount, setHodCount] = useState(0);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [departments, setDepartments] = useState<any[]>([]);
   const [selectedDepartments, setSelectedDepartments] = useState<Record<string, string>>({});
   const { toast } = useToast();
   const { isReadOnly } = useAuth();
+
+  // Debounced search & filters
+  const [searchInput, setSearchInput] = useState("");
+  const debouncedSearch = useDebouncedValue(searchInput.trim(), 350);
+  const [roleFilter, setRoleFilter] = useState("");
+  const [departmentFilter, setDepartmentFilter] = useState("");
 
   // Add User Dialog State
   const [showAddUserModal, setShowAddUserModal] = useState(false);
@@ -89,11 +101,20 @@ const UserManagement = () => {
   const { pagination, setPage, setPageSize, setTotal } = usePagination(10, 1);
 
   useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, roleFilter, departmentFilter, setPage]);
+
+  useEffect(() => {
     fetchUsers();
-  }, [pagination.page, pagination.pageSize]);
+  }, [pagination.page, pagination.pageSize, debouncedSearch, roleFilter, departmentFilter]);
 
   useEffect(() => {
     fetchDepartments();
+    getPendingRegistrationsCount()
+      .then((res) => {
+        if (res.ok) setPendingApprovalsCount(res.count);
+      })
+      .catch(() => {});
   }, []);
 
   const fetchDepartments = async () => {
@@ -109,35 +130,103 @@ const UserManagement = () => {
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const {
-        data: profiles,
-        error: profilesError,
-        count,
-      } = await supabase
-        .from("profiles")
-        .select("*", { count: "exact" })
-        .order("created_at", { ascending: false })
-        .range(
+      let matchingUserIds: string[] | null = null;
+      let excludedUserIds: string[] | null = null;
+
+      if (roleFilter === "pending") {
+        const selectedDept = departments.find((d) => d.id === departmentFilter);
+        const isMgmtDept = selectedDept?.name?.toLowerCase() === "management";
+        if (departmentFilter && !isMgmtDept) {
+          matchingUserIds = [];
+        } else {
+          const { data: assignedRoles, error: assignedError } = await supabase
+            .from("user_roles")
+            .select("user_id");
+          if (assignedError) throw assignedError;
+          excludedUserIds = Array.from(
+            new Set((assignedRoles || []).map((r) => r.user_id).filter(Boolean)),
+          );
+        }
+      } else if (roleFilter || departmentFilter) {
+        let roleQuery = supabase.from("user_roles").select("user_id");
+        if (roleFilter) {
+          if (roleFilter === "principal") {
+            roleQuery = roleQuery.in("role", ["principal", "principle"]);
+          } else {
+            roleQuery = roleQuery.eq("role", roleFilter as any);
+          }
+        }
+        if (departmentFilter) {
+          const selectedDept = departments.find((d) => d.id === departmentFilter);
+          if (selectedDept?.name?.toLowerCase() === "management") {
+            roleQuery = roleQuery.or(`department_id.eq.${departmentFilter},department_id.is.null`);
+          } else {
+            roleQuery = roleQuery.eq("department_id", departmentFilter);
+          }
+        }
+
+        const { data: filteredRoles, error: filterError } = await roleQuery;
+        if (filterError) throw filterError;
+        matchingUserIds = Array.from(
+          new Set((filteredRoles || []).map((r) => r.user_id).filter(Boolean)),
+        );
+      }
+
+      if (matchingUserIds !== null && matchingUserIds.length === 0) {
+        setUsers([]);
+        setTotal(0);
+      } else {
+        let profilesQuery = supabase
+          .from("profiles")
+          .select("*", { count: "exact" })
+          .order("created_at", { ascending: false });
+
+        if (matchingUserIds !== null) {
+          profilesQuery = profilesQuery.in("id", matchingUserIds);
+        }
+        if (excludedUserIds !== null && excludedUserIds.length > 0) {
+          profilesQuery = profilesQuery.not("id", "in", `(${excludedUserIds.join(",")})`);
+        }
+        if (debouncedSearch) {
+          const safe = debouncedSearch.replace(/[,()]/g, " ").trim();
+          if (safe) {
+            profilesQuery = profilesQuery.or(`full_name.ilike.%${safe}%,email.ilike.%${safe}%`);
+          }
+        }
+
+        const {
+          data: profiles,
+          error: profilesError,
+          count,
+        } = await profilesQuery.range(
           (pagination.page - 1) * pagination.pageSize,
           pagination.page * pagination.pageSize - 1,
         );
 
-      if (profilesError) throw profilesError;
+        if (profilesError) throw profilesError;
 
-      // Get user roles separately
-      const { data: roles, error: rolesError } = await supabase.from("user_roles").select("*");
+        // Get user roles for fetched profiles
+        const profileIds = (profiles || []).map((p) => p.id);
+        let roles: any[] = [];
+        if (profileIds.length > 0) {
+          const { data: fetchedRoles, error: rolesError } = await supabase
+            .from("user_roles")
+            .select("*")
+            .in("user_id", profileIds);
+          if (rolesError) throw rolesError;
+          roles = fetchedRoles || [];
+        }
 
-      if (rolesError) throw rolesError;
+        // Combine profiles with roles
+        const usersWithRoles =
+          profiles?.map((profile) => ({
+            ...profile,
+            user_roles: roles.filter((role) => role.user_id === profile.id) || [],
+          })) || [];
 
-      // Combine profiles with roles
-      const usersWithRoles =
-        profiles?.map((profile) => ({
-          ...profile,
-          user_roles: roles?.filter((role) => role.user_id === profile.id) || [],
-        })) || [];
-
-      setUsers(usersWithRoles);
-      setTotal(count || 0);
+        setUsers(usersWithRoles);
+        setTotal(count || 0);
+      }
 
       // Fetch admin count separately
       const { count: adminCountResult } = await supabase
@@ -462,32 +551,10 @@ const UserManagement = () => {
     return <Badge variant={variants[role] || "secondary"}>{role}</Badge>;
   };
 
-  if (loading) {
-    return (
-      <Layout>
-        <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-3xl font-bold tracking-tight">User Management</h2>
-              <p className="text-muted-foreground">Manage user registrations and approvals</p>
-            </div>
-          </div>
-          <Card>
-            <CardHeader>
-              <Skeleton className="h-8 w-64" />
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {[...Array(5)].map((_, i) => (
-                  <Skeleton key={i} className="h-16 w-full" />
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </Layout>
-    );
-  }
+  const userFilterRoleOptions = [
+    ...ALL_ROLE_OPTIONS,
+    { value: "pending", label: "Pending (No Role)" },
+  ];
 
   return (
     <Layout>
@@ -497,15 +564,32 @@ const UserManagement = () => {
             <h2 className="text-3xl font-bold tracking-tight">User Management</h2>
             <p className="text-muted-foreground">Manage user roles and permissions</p>
           </div>
-          <Button
-            onClick={() => setShowAddUserModal(true)}
-            className={
-              isReadOnly ? "hidden" : "gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white shadow-sm"
-            }
-          >
-            <UserPlus className="w-4 h-4" />
-            Add User
-          </Button>
+          {!isReadOnly && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                asChild
+                variant="outline"
+                className="relative gap-2 border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 hover:text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-900/60 shadow-sm"
+              >
+                <Link to="/users/pending-approvals">
+                  <Clock className="w-4 h-4" />
+                  Pending Approvals
+                  {pendingApprovalsCount > 0 && (
+                    <span className="absolute -top-2 -right-2 inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-sm ring-2 ring-background">
+                      {pendingApprovalsCount > 99 ? "99+" : pendingApprovalsCount}
+                    </span>
+                  )}
+                </Link>
+              </Button>
+              <Button
+                onClick={() => setShowAddUserModal(true)}
+                className="gap-2 bg-[#0B1437] hover:bg-[#111f54] text-white shadow-sm"
+              >
+                <UserPlus className="w-4 h-4" />
+                Add User
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
@@ -556,6 +640,40 @@ const UserManagement = () => {
           </Card>
         </div>
 
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+            <Input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search by name or email..."
+              className="pl-9 pr-9"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <UserRoleDepartmentFilter
+            role={roleFilter}
+            departmentId={departmentFilter}
+            onRoleChange={setRoleFilter}
+            onDepartmentChange={setDepartmentFilter}
+            onClear={() => {
+              setRoleFilter("");
+              setDepartmentFilter("");
+            }}
+            roleOptions={userFilterRoleOptions}
+            departments={departments}
+          />
+        </div>
+
         <div className="overflow-x-auto rounded-xl border border-border/60 bg-card">
           <Table>
             <TableHeader>
@@ -569,10 +687,20 @@ const UserManagement = () => {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {users.length === 0 ? (
+              {loading ? (
+                [...Array(5)].map((_, i) => (
+                  <TableRow key={i}>
+                    <TableCell colSpan={6}>
+                      <Skeleton className="h-10 w-full" />
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : users.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                    No users found.
+                    {debouncedSearch || roleFilter || departmentFilter
+                      ? "No users match your search or filter criteria."
+                      : "No users found."}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -816,31 +944,11 @@ const UserManagement = () => {
                     <SelectValue placeholder="Select role" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">Admin</SelectItem>
-                    <SelectItem value="principal">Principal</SelectItem>
-                    <SelectItem value="hod">HOD (Head of Department)</SelectItem>
-                    <SelectItem value="faculty">Faculty</SelectItem>
-                    <SelectItem value="librarian">Librarian</SelectItem>
-                    <SelectItem value="procurement_officer">Procurement Officer</SelectItem>
-                    <SelectItem value="procurement_executive">Procurement Executive</SelectItem>
-                    <SelectItem value="purchase_committee">Purchase Committee</SelectItem>
-                    <SelectItem value="stores">Stores / Receiving</SelectItem>
-                    <SelectItem value="security">Security (Gate Inward)</SelectItem>
-                    <SelectItem value="finance">Finance Officer</SelectItem>
-                    <SelectItem value="service">Service</SelectItem>
-                    <SelectItem value="evp">Executive Vice President (EVP)</SelectItem>
-                    <SelectItem value="chairman">Chairman (EVP authority)</SelectItem>
-                    <SelectItem value="vice_chairman">Vice Chairman (EVP authority)</SelectItem>
-                    <SelectItem value="auditor">Auditor (read-only admin view)</SelectItem>
-                    <SelectItem value="corporate_office">
-                      Corporate Office (read-only admin view)
-                    </SelectItem>
-                    <SelectItem value="director_admin_finance">
-                      Director (Admin & Finance)
-                    </SelectItem>
-                    <SelectItem value="requester">Requester</SelectItem>
-                    <SelectItem value="user">User</SelectItem>
-                    <SelectItem value="viewer">Viewer</SelectItem>
+                    {ALL_ROLE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
