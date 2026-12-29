@@ -14,7 +14,7 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     const db = context.supabase as any;
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const roles = await getCallerRoles(db, context.userId);
-    const held = roles.map((r) => r.role);
+    const held = Array.from(new Set(roles.map((r) => r.role)));
     const isAdmin = held.includes("admin");
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -154,44 +154,44 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       isFinanceOrProcOfficer ? invQuery : Promise.resolve({ data: [] }),
       isEvpOrAdmin
         ? queryDb
-            .from("invoices")
-            .select(
-              `*, purchase_orders (id, po_number, total_value, vendor_id), vendors (id, name, gst_number)`,
-            )
-            .eq("deviation_status", "requested")
-            .neq("deviation_requested_by", context.userId)
-            .order("updated_at", { ascending: false })
+          .from("invoices")
+          .select(
+            `*, purchase_orders (id, po_number, total_value, vendor_id), vendors (id, name, gst_number)`,
+          )
+          .eq("deviation_status", "requested")
+          .neq("deviation_requested_by", context.userId)
+          .order("updated_at", { ascending: false })
         : Promise.resolve({ data: [] }),
       isEvpOrAdmin ? epQuery : Promise.resolve({ data: [] }),
       isEvpOrAdmin
         ? queryDb
-            .from("rate_contracts")
-            .select("*, vendors (id, name), rfqs (id, rfq_number, rate_items_json)")
-            .eq("status", "pending_approval")
-            .order("created_at", { ascending: false })
+          .from("rate_contracts")
+          .select("*, vendors (id, name), rfqs (id, rfq_number, rate_items_json)")
+          .eq("status", "pending_approval")
+          .order("created_at", { ascending: false })
         : Promise.resolve({ data: [] }),
       isEvpOrAdmin
         ? queryDb
-            .from("vendors")
-            .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
-            .eq("status", "under_review")
-            .order("created_at", { ascending: false })
+          .from("vendors")
+          .select("id, name, gst_number, pan_number, status, created_at, bank_details_json")
+          .eq("status", "under_review")
+          .order("created_at", { ascending: false })
         : Promise.resolve({ data: [] }),
       isServiceStaff
         ? queryDb
-            .from("tickets")
-            .select("id, ticket_number, department, issue_category, priority, status, created_at, updated_at")
-            .eq("assigned_to", context.userId)
-            .in("status", ["pending", "in-progress", "waiting-for-user"])
-            .order("updated_at", { ascending: false })
+          .from("tickets")
+          .select("id, ticket_number, department, issue_category, priority, status, created_at, updated_at")
+          .eq("assigned_to", context.userId)
+          .in("status", ["pending", "in-progress", "waiting-for-user"])
+          .order("updated_at", { ascending: false })
         : Promise.resolve({ data: [] }),
       isAdmin
         ? queryDb
-            .from("tickets")
-            .select("id, ticket_number, department, issue_category, priority, status, assigned_to, created_at, updated_at")
-            .or("status.eq.resolved,and(status.eq.pending,assigned_to.is.null)")
-            .order("updated_at", { ascending: false })
-            .limit(50)
+          .from("tickets")
+          .select("id, ticket_number, department, issue_category, priority, status, assigned_to, created_at, updated_at")
+          .or("status.eq.resolved,and(status.eq.pending,assigned_to.is.null)")
+          .order("updated_at", { ascending: false })
+          .limit(50)
         : Promise.resolve({ data: [] }),
     ]);
 
@@ -212,12 +212,12 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       isAdmin
         ? (prsRaw ?? [])
         : (prsRaw ?? []).filter((p: any) => {
-            if (p.current_approver_role === "hod") {
-              const deptId = p.department_id;
-              return deptId && hodDeptIds.has(deptId);
-            }
-            return true;
-          })
+          if (p.current_approver_role === "hod") {
+            const deptId = p.department_id;
+            return deptId && hodDeptIds.has(deptId);
+          }
+          return true;
+        })
     ).filter((p: any) => p.requested_by !== context.userId);
 
     const css = (cssRaw ?? []).filter((c: any) => c.prepared_by !== context.userId);
@@ -226,15 +226,15 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
       isAdmin
         ? (posRaw ?? [])
         : (posRaw ?? []).filter((p: any) => {
-            if (p.current_approver_role === "hod") {
-              const deptId =
-                p.department_id ||
-                p.purchase_requisitions?.departments?.id ||
-                p.purchase_requisitions?.department_id;
-              return Boolean(deptId && hodDeptIds.has(deptId));
-            }
-            return true;
-          })
+          if (p.current_approver_role === "hod") {
+            const deptId =
+              p.department_id ||
+              p.purchase_requisitions?.departments?.id ||
+              p.purchase_requisitions?.department_id;
+            return Boolean(deptId && hodDeptIds.has(deptId));
+          }
+          return true;
+        })
     ).filter((p: any) => p.created_by !== context.userId);
 
     const amendments = (amendmentsRaw ?? []).filter((a: any) => a.created_by !== context.userId);
@@ -244,9 +244,9 @@ export const getMyPendingApprovals = createServerFn({ method: "GET" })
     const rcRfqIds = pendingRcs.map((rc: any) => rc.rfq_id).filter(Boolean);
     const { data: rcQuotes } = rcRfqIds.length
       ? await queryDb
-          .from("quotation_lines")
-          .select("rfq_id, vendor_id, rate_item_no, unit_price, vendors (name)")
-          .in("rfq_id", rcRfqIds)
+        .from("quotation_lines")
+        .select("rfq_id, vendor_id, rate_item_no, unit_price, vendors (name)")
+        .in("rfq_id", rcRfqIds)
       : { data: [] };
     const { rankRateQuotes } = await import("@/lib/procurement/rateContracts");
     const rateContracts = pendingRcs.map((rc: any) => {
@@ -323,7 +323,7 @@ export const getMyApprovalHistory = createServerFn({ method: "GET" })
     const db = context.supabase as any;
     const { getCallerRoles } = await import("@/server/procurement/roles");
     const roles = await getCallerRoles(db, context.userId);
-    const held = roles.map((r) => r.role);
+    const held = Array.from(new Set(roles.map((r) => r.role)));
     // Auditor / Corporate Office see the full history, like admin (no pending queue).
     const { canReadAll } = await import("@/lib/roleAliases");
     const isAdmin = canReadAll(held);

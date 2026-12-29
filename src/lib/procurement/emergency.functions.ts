@@ -253,6 +253,7 @@ export const listEmergencyProcurements = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { emergencyCapStatus } = await import("@/server/procurement/guards");
 
+    const today = new Date().toISOString().split("T")[0];
     const [epRes, cap, vendorsRes] = await Promise.all([
       db
         .from("emergency_procurements")
@@ -268,8 +269,9 @@ export const listEmergencyProcurements = createServerFn({ method: "GET" })
       emergencyCapStatus(supabaseAdmin as any, 0, fy),
       supabaseAdmin
         .from("vendors")
-        .select("id, name, status, gst_number")
+        .select("id, name, status, gst_number, empanelment_expiry")
         .eq("status", "empanelled")
+        .or(`empanelment_expiry.is.null,empanelment_expiry.gte.${today}`)
         .order("name", { ascending: true }),
     ]);
 
@@ -287,10 +289,12 @@ export const getEmpanelledVendors = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const today = new Date().toISOString().split("T")[0];
     const { data, error } = await supabaseAdmin
       .from("vendors")
-      .select("id, name, status, gst_number")
+      .select("id, name, status, gst_number, empanelment_expiry")
       .eq("status", "empanelled")
+      .or(`empanelment_expiry.is.null,empanelment_expiry.gte.${today}`)
       .order("name", { ascending: true });
     return { ok: !error, vendors: data || [] };
   });
