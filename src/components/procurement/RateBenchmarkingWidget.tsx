@@ -57,12 +57,12 @@ export function RateBenchmarkingWidget({
     return (
       <div className="inline-flex items-center gap-1.5 text-[11px]">
         {isSaving ? (
-          <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 gap-1 text-[10px] py-0 px-1.5">
+          <Badge className="bg-emerald-100 hover:bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:hover:bg-emerald-950 dark:text-emerald-300 gap-1 text-[10px] py-0 px-1.5">
             <TrendingDown className="w-3 h-3 text-emerald-600" />
             {Math.abs(benchmark.percentageVariance)}% below 6-mo avg (₹{benchmark.movingAverage6m})
           </Badge>
         ) : isPremium ? (
-          <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 gap-1 text-[10px] py-0 px-1.5">
+          <Badge className="bg-amber-100 hover:bg-amber-100 text-amber-800 dark:bg-amber-950 dark:hover:bg-amber-950 dark:text-amber-300 gap-1 text-[10px] py-0 px-1.5">
             <TrendingUp className="w-3 h-3 text-amber-600" />
             +{benchmark.percentageVariance}% above 6-mo avg (₹{benchmark.movingAverage6m})
           </Badge>
@@ -93,11 +93,11 @@ export function RateBenchmarkingWidget({
             Historical Rate Benchmark
           </span>
           {isSaving ? (
-            <Badge className="bg-emerald-600 text-white text-[10px] gap-1">
+            <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white text-[10px] gap-1">
               <TrendingDown className="w-3 h-3" /> Cost Saving ({Math.abs(benchmark.percentageVariance)}% below avg)
             </Badge>
           ) : isPremium ? (
-            <Badge className="bg-amber-600 text-white text-[10px] gap-1">
+            <Badge className="bg-amber-600 hover:bg-amber-600 text-white text-[10px] gap-1">
               <AlertTriangle className="w-3 h-3" /> Rate Premium (+{benchmark.percentageVariance}% above avg)
             </Badge>
           ) : (

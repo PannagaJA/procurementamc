@@ -19,18 +19,11 @@ const authSchema = z.object({
     .string()
     .min(6, "Password must be at least 6 characters")
     .max(100, "Password must be less than 100 characters"),
-  fullName: z
-    .string()
-    .min(2, "Name must be at least 2 characters")
-    .max(100, "Name must be less than 100 characters")
-    .optional(),
 });
 
 const Auth = () => {
-  const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotStep, setForgotStep] = useState<"enterEmail" | "enterOtp" | "setPassword">(
@@ -116,7 +109,7 @@ const Auth = () => {
         localStorage.setItem("amc_user_id", userId);
       } catch (e) {}
       const role = computePrimaryRole(roles);
-      navigate({ to: getRoleDefaultPath(role) });
+      navigate({ to: role ? getRoleDefaultPath(role) : "/pending-approval" });
     } catch {
       navigate({ to: "/" });
     }
@@ -150,7 +143,6 @@ const Auth = () => {
       const validation = authSchema.safeParse({
         email,
         password,
-        fullName: isLogin ? undefined : fullName,
       });
 
       if (!validation.success) {
@@ -163,89 +155,32 @@ const Auth = () => {
         return;
       }
 
-      if (isLogin) {
-        const { data: authData, error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
+      const { data: authData, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
 
-        if (error) {
-          if (error.message.includes("Invalid login credentials")) {
-            toast({
-              variant: "destructive",
-              title: "Login Failed",
-              description: "Invalid email or password. Please try again.",
-            });
-          } else {
-            toast({
-              variant: "destructive",
-              title: "Login Failed",
-              description: error.message,
-            });
-          }
+      if (error) {
+        if (error.message.includes("Invalid login credentials")) {
+          toast({
+            variant: "destructive",
+            title: "Login Failed",
+            description: "Invalid email or password. Please try again.",
+          });
         } else {
           toast({
-            title: "Welcome back!",
-            description: "Successfully logged in.",
+            variant: "destructive",
+            title: "Login Failed",
+            description: error.message,
           });
-          if (authData?.user) {
-            redirectUser(authData.user.id);
-          }
         }
       } else {
-        const redirectUrl = `${window.location.origin}/`;
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: redirectUrl,
-            data: {
-              full_name: fullName,
-            },
-          },
+        toast({
+          title: "Welcome back!",
+          description: "Successfully logged in.",
         });
-
-        if (error) {
-          if (error.message.includes("already registered")) {
-            toast({
-              variant: "destructive",
-              title: "Signup Failed",
-              description: "This email is already registered. Please login instead.",
-            });
-          } else {
-            toast({
-              variant: "destructive",
-              title: "Signup Failed",
-              description: error.message,
-            });
-          }
-        } else {
-          // Try to create a default 'viewer' role for the newly created user.
-          try {
-            const userId = data?.user?.id;
-            let idToUse = userId;
-
-            // If signUp didn't return a user id, try to fetch the current user.
-            if (!idToUse) {
-              const { data: userData } = await supabase.auth.getUser();
-              idToUse = userData?.user?.id;
-            }
-
-            if (idToUse) {
-              const { error: roleError } = await supabase
-                .from("user_roles")
-                .insert({ user_id: idToUse, role: "viewer" });
-
-              if (roleError) console.error("Failed to set default role:", roleError);
-            }
-          } catch (err) {
-            console.error("Error setting default role:", err);
-          }
-
-          toast({
-            title: "Account Created!",
-            description: "Your account has been created successfully.",
-          });
+        if (authData?.user) {
+          redirectUser(authData.user.id);
         }
       }
     } catch (error: any) {
@@ -348,34 +283,13 @@ const Auth = () => {
         <div className="lg:col-span-6 bg-white/90 backdrop-blur-xl p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
           <div className="w-full max-w-sm mx-auto space-y-6">
             <div className="space-y-1.5">
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-                {isLogin ? "Welcome back" : "Create an account"}
-              </h2>
+              <h2 className="text-2xl font-bold tracking-tight text-slate-900">Welcome back</h2>
               <p className="text-sm text-slate-500">
-                {isLogin
-                  ? "Sign in with your institutional credentials to continue"
-                  : "Enter your details to register for the procurement portal"}
+                Sign in with your institutional credentials to continue
               </p>
             </div>
 
             <form onSubmit={handleAuth} className="space-y-4">
-              {!isLogin && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="fullName" className="text-sm font-medium text-slate-700">
-                    Full Name
-                  </Label>
-                  <Input
-                    id="fullName"
-                    type="text"
-                    placeholder="John Doe"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    required={!isLogin}
-                    className="h-11 border-slate-200 bg-slate-50/50 focus-visible:bg-white focus-visible:ring-indigo-600"
-                  />
-                </div>
-              )}
-
               <div className="space-y-1.5">
                 <Label htmlFor="email" className="text-sm font-medium text-slate-700">
                   Email address
@@ -396,19 +310,17 @@ const Auth = () => {
                   <Label htmlFor="password" className="text-sm font-medium text-slate-700">
                     Password
                   </Label>
-                  {isLogin && (
-                    <button
-                      type="button"
-                      className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
-                      onClick={() => {
-                        setForgotOpen(true);
-                        setForgotStep("enterEmail");
-                        setForgotEmail(email);
-                      }}
-                    >
-                      Forgot password?
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+                    onClick={() => {
+                      setForgotOpen(true);
+                      setForgotStep("enterEmail");
+                      setForgotEmail(email);
+                    }}
+                  >
+                    Forgot password?
+                  </button>
                 </div>
                 <Input
                   id="password"
@@ -426,34 +338,12 @@ const Auth = () => {
                 className="w-full h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-sm transition-colors mt-2"
                 disabled={loading}
               >
-                {loading ? "Signing in..." : isLogin ? "Sign In" : "Create Account"}
+                {loading ? "Signing in..." : "Sign In"}
               </Button>
             </form>
 
-            <div className="pt-4 border-t border-slate-100 text-center text-sm text-slate-600">
-              {isLogin ? (
-                <>
-                  Don&apos;t have an account?{" "}
-                  <button
-                    type="button"
-                    className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
-                    onClick={() => setIsLogin(false)}
-                  >
-                    Sign up
-                  </button>
-                </>
-              ) : (
-                <>
-                  Already have an account?{" "}
-                  <button
-                    type="button"
-                    className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
-                    onClick={() => setIsLogin(true)}
-                  >
-                    Sign in
-                  </button>
-                </>
-              )}
+            <div className="pt-4 border-t border-slate-100 text-center text-xs text-slate-500">
+              Need an account? Contact your administrator for the registration link.
             </div>
 
             <div
