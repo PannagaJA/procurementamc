@@ -67,6 +67,7 @@ const UserManagement = () => {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
+  const [totalUsersCount, setTotalUsersCount] = useState(0);
   const [adminCount, setAdminCount] = useState(0);
   const [principleCount, setPrincipleCount] = useState(0);
   const [librarianCount, setLibrarianCount] = useState(0);
@@ -227,6 +228,13 @@ const UserManagement = () => {
         setUsers(usersWithRoles);
         setTotal(count || 0);
       }
+
+      // Fetch total users count in database (unfiltered)
+      const { count: totalUsersResult } = await supabase
+        .from("profiles")
+        .select("*", { count: "exact", head: true });
+
+      setTotalUsersCount(totalUsersResult || 0);
 
       // Fetch admin count separately
       const { count: adminCountResult } = await supabase
@@ -599,7 +607,7 @@ const UserManagement = () => {
               <Users className="h-4 w-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{pagination.total}</div>
+              <div className="text-2xl font-bold">{totalUsersCount}</div>
             </CardContent>
           </Card>
           <Card>
