@@ -885,6 +885,12 @@ export default function VendorManagement() {
                     <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-2">
                       {vendorsPage.pageItems.map((v) => {
                         const isEmpanelled = v.status === "empanelled";
+                        const isExpired =
+                          isEmpanelled &&
+                          Boolean(
+                            v.empanelment_expiry &&
+                              v.empanelment_expiry < new Date().toISOString().split("T")[0],
+                          );
                         const isDebarred =
                           v.status === "debarred" ||
                           v.status === "blacklisted" ||
@@ -975,9 +981,14 @@ export default function VendorManagement() {
                                 <span className="font-bold text-slate-800 dark:text-slate-100 text-base">
                                   {v.name}
                                 </span>
-                                {isEmpanelled && (
+                                {isEmpanelled && !isExpired && (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800 uppercase tracking-wider">
                                     <CheckCircle className="w-3 h-3" /> Empanelled
+                                  </span>
+                                )}
+                                {isExpired && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800 uppercase tracking-wider">
+                                    <ShieldAlert className="w-3 h-3" /> Expired
                                   </span>
                                 )}
                                 {isDebarred && (

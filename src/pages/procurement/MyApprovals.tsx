@@ -365,7 +365,7 @@ export default function MyApprovals() {
     rateContracts: 0,
     total: 0,
   };
-  const userRoles = data?.roles || [];
+  const userRoles: string[] = Array.from(new Set((data?.roles as string[]) || []));
 
   const historyTotalCount =
     (historyData?.prHistory || []).length +

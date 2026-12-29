@@ -185,7 +185,10 @@ export default function RfqManagement() {
             .select(
               "id, name, gst_number, status, empanelment_expiry, email:bank_details_json->>email, phone:bank_details_json->>phone",
             )
-            .eq("status", "empanelled"),
+            .eq("status", "empanelled")
+            .or(
+              `empanelment_expiry.is.null,empanelment_expiry.gte.${new Date().toISOString().split("T")[0]}`,
+            ),
           (listInventoryLookup as any)(),
         ]);
       if (invRes?.ok) setInventoryItems(invRes.items || []);
@@ -1795,9 +1798,11 @@ export default function RfqManagement() {
                   </SelectTrigger>
                   <SelectContent>
                     {(() => {
+                      const today = new Date().toISOString().split("T")[0];
                       const eligibleVendors = empanelledVendors.filter(
                         (v) =>
                           v.status === "empanelled" &&
+                          (!v.empanelment_expiry || v.empanelment_expiry >= today) &&
                           !(inviteRfq?.rfq_vendors || []).some((rv: any) => rv.vendor_id === v.id),
                       );
 
